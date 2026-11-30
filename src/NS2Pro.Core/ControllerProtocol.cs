@@ -1,9 +1,30 @@
 using System.Buffers.Binary;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 
 namespace NS2Pro.Core;
 
 public enum ButtonLayout { Labels, Positions }
+public enum GameButtonTarget
+{
+    None,
+    A,
+    B,
+    X,
+    Y,
+    LeftBumper,
+    RightBumper,
+    LeftTrigger,
+    RightTrigger,
+    LeftStick,
+    RightStick,
+    View,
+    Menu,
+    DPadUp,
+    DPadDown,
+    DPadLeft,
+    DPadRight
+}
 public enum AdvertisementKind { Discovery, Reconnect, WakeConsole, Unknown }
 public readonly record struct Stick(double X, double Y);
 public readonly record struct StickCalibration(Stick Center, Stick Maximum, Stick Minimum);
@@ -19,6 +40,40 @@ public struct XboxReport
 
 public sealed record ControllerInput(XboxReport Xbox, Stick Left, Stick Right, Stick UnfilteredLeft, Stick UnfilteredRight,
     byte RightButtons, byte LeftButtons, byte ExtraButtons, int BatteryPercent, bool IsCharging = false, bool HasExternalPower = false);
+
+public sealed class HomeHoldDetector
+{
+    public const double DefaultHoldSeconds = 3;
+    private readonly double holdSeconds;
+    private long pressedAt;
+    private bool fired;
+
+    public HomeHoldDetector(double holdSeconds = DefaultHoldSeconds) =>
+        this.holdSeconds = double.IsFinite(holdSeconds) ? Math.Clamp(holdSeconds, .2, 5) : DefaultHoldSeconds;
+
+    public bool Update(byte extraButtons, long timestamp)
+    {
+        if ((extraButtons & 0x01) == 0) {
+            pressedAt = 0;
+            return false;
+        }
+        if (timestamp <= 0) return false;
+        if (pressedAt == 0) {
+            pressedAt = timestamp;
+            return false;
+        }
+        if (fired || timestamp <= pressedAt) return false;
+        if (Stopwatch.GetElapsedTime(pressedAt, timestamp).TotalSeconds < holdSeconds) return false;
+        fired = true;
+        return true;
+    }
+
+    public void Reset()
+    {
+        pressedAt = 0;
+        fired = false;
+    }
+}
 
 /// <summary>Pure protocol code. No radio, pairing or flash write operations.</summary>
 public static class ControllerProtocol
@@ -114,6 +169,15 @@ public static class ControllerProtocol
         return request;
     }
 
+    public static byte[] PlayerLightsPatternRequest(byte pattern)
+    {
+        if (pattern > 0x0f) throw new ArgumentOutOfRangeException(nameof(pattern));
+        return [0x09, 0x91, 0x01, 0x07, 0, 8, 0, 0, pattern, 0, 0, 0, 0, 0, 0, 0];
+    }
+
+    public static byte[] PlayerLightsFlashingRequest(bool enabled) =>
+        [0x09, 0x91, 0x01, 0x08, 0, 4, 0, 0, enabled ? (byte)1 : (byte)0, 0, 0, 0];
+
     public static ControllerInput DecodeCommon(ReadOnlySpan<byte> data, StickCalibration leftCalibration,
         StickCalibration rightCalibration, ButtonLayout layout, double deadzone, byte powerInfo)
     {
@@ -128,6 +192,41 @@ public static class ControllerProtocol
             if ((buttons & (1u << source)) != 0) pro[target] |= bit;
         data.Slice(10, 6).CopyTo(pro[5..]);
         return Decode(pro, leftCalibration, rightCalibration, layout, deadzone);
+    }
+
+    /// <summary>
+    /// Adds optional GL/GR game output without changing the physical preview state.
+    /// Mapping both back buttons to the same target is valid and behaves as a logical OR.
+    /// </summary>
+    public static XboxReport MapBackButtons(XboxReport report, byte extraButtons,
+        GameButtonTarget gl, GameButtonTarget gr)
+    {
+        if ((extraButtons & 0x08) != 0) report = AddGameButton(report, gl);
+        if ((extraButtons & 0x04) != 0) report = AddGameButton(report, gr);
+        return report;
+    }
+
+    private static XboxReport AddGameButton(XboxReport report, GameButtonTarget target)
+    {
+        switch (target) {
+            case GameButtonTarget.A: report.Buttons |= 0x1000; break;
+            case GameButtonTarget.B: report.Buttons |= 0x2000; break;
+            case GameButtonTarget.X: report.Buttons |= 0x4000; break;
+            case GameButtonTarget.Y: report.Buttons |= 0x8000; break;
+            case GameButtonTarget.LeftBumper: report.Buttons |= 0x0100; break;
+            case GameButtonTarget.RightBumper: report.Buttons |= 0x0200; break;
+            case GameButtonTarget.LeftTrigger: report.LeftTrigger = byte.MaxValue; break;
+            case GameButtonTarget.RightTrigger: report.RightTrigger = byte.MaxValue; break;
+            case GameButtonTarget.LeftStick: report.Buttons |= 0x0040; break;
+            case GameButtonTarget.RightStick: report.Buttons |= 0x0080; break;
+            case GameButtonTarget.View: report.Buttons |= 0x0020; break;
+            case GameButtonTarget.Menu: report.Buttons |= 0x0010; break;
+            case GameButtonTarget.DPadUp: report.Buttons |= 0x0001; break;
+            case GameButtonTarget.DPadDown: report.Buttons |= 0x0002; break;
+            case GameButtonTarget.DPadLeft: report.Buttons |= 0x0004; break;
+            case GameButtonTarget.DPadRight: report.Buttons |= 0x0008; break;
+        }
+        return report;
     }
 
     public static bool IsPressed(string name, ControllerInput? state)

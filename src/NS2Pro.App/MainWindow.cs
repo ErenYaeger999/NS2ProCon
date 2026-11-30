@@ -17,6 +17,25 @@ namespace NS2Pro.App;
 public sealed partial class MainWindow : Window
 {
     private static readonly string AppVersion = typeof(MainWindow).Assembly.GetName().Version!.ToString(3);
+    private static readonly (GameButtonTarget Target, string Label)[] BackButtonChoices = [
+        (GameButtonTarget.None, "不映射"),
+        (GameButtonTarget.A, "A"),
+        (GameButtonTarget.B, "B"),
+        (GameButtonTarget.X, "X"),
+        (GameButtonTarget.Y, "Y"),
+        (GameButtonTarget.LeftBumper, "LB · 左肩键"),
+        (GameButtonTarget.RightBumper, "RB · 右肩键"),
+        (GameButtonTarget.LeftTrigger, "LT · 左扳机"),
+        (GameButtonTarget.RightTrigger, "RT · 右扳机"),
+        (GameButtonTarget.LeftStick, "LS · 左摇杆按下"),
+        (GameButtonTarget.RightStick, "RS · 右摇杆按下"),
+        (GameButtonTarget.View, "View · Back"),
+        (GameButtonTarget.Menu, "Menu · Start"),
+        (GameButtonTarget.DPadUp, "十字键 ↑"),
+        (GameButtonTarget.DPadDown, "十字键 ↓"),
+        (GameButtonTarget.DPadLeft, "十字键 ←"),
+        (GameButtonTarget.DPadRight, "十字键 →")
+    ];
     private readonly AppSettings settings = AppSettings.Load();
     private readonly EnhancementService enhancement = new(HapticEnvironmentProbe.VerifyAsync);
     private readonly ControllerService controller;
@@ -120,7 +139,7 @@ public sealed partial class MainWindow : Window
         if (settings.ShouldShowConnectionNotice) {
             var notice = new InfoBar { IsOpen = true, IsClosable = true, Severity = InfoBarSeverity.Informational,
                 Title = "连接小提示",
-                Message = "连接成功后，手柄指示灯持续闪烁属于正常现象。回到 NS2 时，先断开 PC 连接，再按 HOME。",
+                Message = "连接成功后默认四灯常亮。PC 连接时长按 HOME 3 秒可断开；断开后再次按 HOME 可唤醒 NS2。",
                 Margin = new(0, 12, 24, 0), HorizontalAlignment = HorizontalAlignment.Stretch };
             bool dismissedThisRun = false;
             notice.Closed += (_, args) => {
@@ -205,6 +224,8 @@ public sealed partial class MainWindow : Window
         public readonly Button connectButton = new() { Content = "连接手柄", HorizontalAlignment = HorizontalAlignment.Stretch, Height = 44 };
         public readonly Dictionary<ButtonLayout, RadioButton> layoutOptions = new();
         public readonly Dictionary<ButtonLayout, Border> layoutCards = new();
+        public readonly ComboBox backGlMapping = new();
+        public readonly ComboBox backGrMapping = new();
         public readonly TextBlock gameModeTitle = Text("通用兼容模式", 13, true);
         public readonly TextBlock gameModeHelp = Text("支持原生触觉的游戏，可到设置中试用增强模式。", 12, false, AppPalette.Muted);
         public Border? enhancedUsageNotice;
@@ -277,7 +298,7 @@ public sealed partial class MainWindow : Window
         actions.Children.Add(connectButton);
         actions.Children.Add(new Border { Height = 1, Background = Brush("EEEEEE"), Margin = new(0, 5, 0, 3) });
         actions.Children.Add(Text("保留 NS2 配对", 13, true));
-        actions.Children.Add(Text("回 NS2：先断开 PC，再按 HOME。", 12, false, AppPalette.Muted));
+        actions.Children.Add(Text("回 NS2：长按 HOME 3 秒断开 PC，再按 HOME 唤醒。", 12, false, AppPalette.Muted));
         actions.Children.Add(new Border { Height = 1, Background = Brush("EEEEEE"), Margin = new(0, 5, 0, 3) });
         actions.Children.Add(live.gameModeTitle); actions.Children.Add(live.gameModeHelp);
         var modeSettings = new HyperlinkButton { Content = "设置游戏模式", Padding = new(0), HorizontalAlignment = HorizontalAlignment.Left };
@@ -323,7 +344,7 @@ public sealed partial class MainWindow : Window
 
     private void BuildMappingPage()
     {
-        title.Text = "按键映射"; subtitle.Text = "选择 ABXY 布局，立即应用到游戏输出。";
+        title.Text = "按键映射"; subtitle.Text = "选择 ABXY 布局，并为 GL / GR 背键指定游戏输出。";
         page.Children.Add(Columns(LayoutCard(ButtonLayout.Labels), LayoutCard(ButtonLayout.Positions), 1, 1));
         var detail = new StackPanel { Spacing = 14, Children = { Text("通用映射", 17, true), Text("NS2Pro 手柄  →  游戏逻辑按键", 11, false, AppPalette.Muted) } };
         detail.Children.Add(Columns(MappingTile("肩键", Keycaps(false, false, "L", "R"), Keycaps(true, false, "LB", "RB")),
@@ -332,8 +353,9 @@ public sealed partial class MainWindow : Window
             MappingTile("摇杆按下", Keycaps(false, true, "L↓", "R↓"), Keycaps(true, true, "LS", "RS")), 1, 1));
         detail.Children.Add(Columns(MappingTile("十字键", DirectionPad(false), DirectionPad(true)),
             MappingTile("双摇杆", Keycaps(false, true, "L", "R"), Keycaps(true, true, "L", "R")), 1, 1));
-        detail.Children.Add(Text("布局按 ABXY 逻辑键转换；增强模式再转换为 DualSense，游戏图标由游戏决定。HOME、截图、C、GL / GR 仅用于检测，暂未映射到游戏输出。", 11, false, AppPalette.Muted));
+        detail.Children.Add(Text("布局按 ABXY 逻辑键转换；增强模式再转换为 DualSense，游戏图标由游戏决定。HOME、截图、C 仅用于检测；GL / GR 可在下方映射到游戏输出。", 11, false, AppPalette.Muted));
         page.Children.Add(Card(detail, 24));
+        page.Children.Add(BackButtonMappingCard());
         var deadzone = new StackPanel { Spacing = 10, Children = { Text("摇杆死区", 17, true), Text("轻微中心偏移由死区过滤；可以到手柄测试页查看处理前后的差别。", 12, false, AppPalette.Muted) } };
         var value = Text($"{settings.Deadzone:P0}", 14, true, AppPalette.AccentText);
         var slider = new Slider { Minimum = 0, Maximum = 30, StepFrequency = 1, Value = settings.Deadzone * 100, Header = "中心死区（0–30%）" };
@@ -341,12 +363,57 @@ public sealed partial class MainWindow : Window
         deadzone.Children.Add(value); deadzone.Children.Add(slider); page.Children.Add(Card(deadzone, 24));
     }
 
+    private Border BackButtonMappingCard()
+    {
+        var content = new StackPanel { Spacing = 13 };
+        content.Children.Add(Text("背键映射", 17, true));
+        content.Children.Add(Text("GL 与 GR 可分别映射到任意标准游戏按键；修改后立即生效，并保存到本机。", 12, false, AppPalette.Muted));
+        var fields = new Grid { ColumnSpacing = 18 };
+        fields.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
+        fields.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
+        var summary = Text("", 12, true, AppPalette.AccentText);
+        void RefreshSummary() => summary.Text = $"当前：GL → {BackButtonLabel(settings.GlMapping)}  ·  GR → {BackButtonLabel(settings.GrMapping)}";
+        void Change(bool gl, GameButtonTarget target)
+        {
+            if (gl) settings.GlMapping = target; else settings.GrMapping = target;
+            SaveSettings(); RefreshSummary();
+            AppLog.Write("info", $"背键映射：GL → {BackButtonLabel(settings.GlMapping)}，GR → {BackButtonLabel(settings.GrMapping)}");
+        }
+        ConfigureBackButtonCombo(live.backGlMapping, "GL 背键", settings.GlMapping, target => Change(true, target));
+        ConfigureBackButtonCombo(live.backGrMapping, "GR 背键", settings.GrMapping, target => Change(false, target));
+        fields.Children.Add(live.backGlMapping);
+        Grid.SetColumn(live.backGrMapping, 1); fields.Children.Add(live.backGrMapping);
+        content.Children.Add(fields);
+        RefreshSummary(); content.Children.Add(summary);
+        content.Children.Add(Text("映射目标是游戏看到的 Xbox / XInput 按键；没有宏、连发或键盘映射。同一个目标可同时分配给 GL 和 GR。", 11, false, AppPalette.Muted));
+        return Card(content, 24);
+    }
+
+    private static void ConfigureBackButtonCombo(ComboBox combo, string header, GameButtonTarget selected, Action<GameButtonTarget> changed)
+    {
+        combo.Header = header;
+        combo.HorizontalAlignment = HorizontalAlignment.Stretch;
+        combo.MinWidth = 190;
+        foreach (var choice in BackButtonChoices)
+            combo.Items.Add(new ComboBoxItem { Content = choice.Label, Tag = choice.Target });
+        combo.SelectedItem = combo.Items.Cast<ComboBoxItem>().First(item => Equals(item.Tag, selected));
+        AutomationProperties.SetName(combo, header + "映射到游戏按键");
+        combo.SelectionChanged += (_, args) => {
+            if (args.AddedItems.Count > 0 && args.AddedItems[0] is ComboBoxItem item && item.Tag is GameButtonTarget target)
+                changed(target);
+        };
+    }
+
+    private static string BackButtonLabel(GameButtonTarget target) =>
+        BackButtonChoices.FirstOrDefault(choice => choice.Target == target).Label ?? "不映射";
+
     private void BuildSettingsPage()
     {
         title.Text = "设置与诊断"; subtitle.Text = "保持简单，也保留需要时的排查工具。";
         page.Children.Add(HapticBackendOptions());
         page.Children.Add(MotionSettingsCard());
         page.Children.Add(RumbleSettingsCard());
+        page.Children.Add(PlayerLightsCard());
         var behavior = new StackPanel { Spacing = 18, Children = { Text("运行方式", 17, true) } };
         var trayToggle = new ToggleSwitch { Header = "关闭窗口后继续在后台运行", OnContent = "缩至托盘，保持连接", OffContent = "关闭窗口即断开并退出", IsOn = settings.CloseToTray };
         trayToggle.Toggled += (_, _) => { settings.CloseToTray = trayToggle.IsOn; SaveSettings(); };
@@ -472,6 +539,7 @@ public sealed partial class MainWindow : Window
     private void UpdateStatus(ConnectionInfo info)
     {
         tray?.Update(info.Phase);
+        UpdatePlayerLightsUi();
         if (selectedPage == "settings") RefreshAddressEditor();
         connectionGuide?.Update(info, controller.Input);
         if (pageFailed || !cachedPages.ContainsKey(selectedPage)) return;
