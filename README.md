@@ -15,7 +15,7 @@
 
 通过蓝牙把 Nintendo Switch 2 Pro Controller 无线连接到 Windows，默认输出为 Xbox 360 / XInput 手柄，保留原有 NS2 配对。
 
-发布包：[本 Fork 的 Releases](https://github.com/GReatest2SHAREGEE/NS2ProCon/releases) · [原作者项目](https://github.com/ErenYaeger999/NS2ProCon) · [上游 Releases](https://github.com/ErenYaeger999/NS2ProCon/releases)
+[下载 v0.9.2 安装版（Windows x64）](https://github.com/GReatest2SHAREGEE/NS2ProCon/releases/download/v0.9.2/NS2Pro-0.9.2-win-x64-setup.exe) · [本 Fork 的全部版本](https://github.com/GReatest2SHAREGEE/NS2ProCon/releases) · [原作者项目](https://github.com/ErenYaeger999/NS2ProCon)
 
 <p align="center">
   <img src="docs/images/overview.png" width="1000" alt="NS2Pro手柄PC连接器实际运行界面：增强模式已连接，按键实时高亮，回报率、本机转发耗时和电量">

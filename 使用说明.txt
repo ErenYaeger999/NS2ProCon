@@ -2,7 +2,7 @@ NS2Pro手柄PC连接器
 
 本版本是基于原作者 NS2ProCon 的独立 Fork，不是原作者官方发布。
 下载与版本说明：
-https://github.com/GReatest2SHAREGEE/NS2ProCon/releases
+https://github.com/GReatest2SHAREGEE/NS2ProCon/releases/latest
 原作者项目：
 https://github.com/ErenYaeger999/NS2ProCon
 
