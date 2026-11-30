@@ -31,6 +31,7 @@ public sealed class ControllerService(AppSettings settings, EnhancementService e
     private volatile InputStreamSession? inputSession;
     private volatile bool batteryIsSnapshot, batteryUnavailable;
     private Task previousGattWork = Task.CompletedTask;
+    private int homeDisconnectRequested;
     public bool BatteryIsSnapshot => batteryIsSnapshot;
     public bool HasBatteryReading => !batteryUnavailable;
     public InputStreamSnapshot? InputStream => inputSession?.Snapshot;
@@ -83,6 +84,7 @@ public sealed class ControllerService(AppSettings settings, EnhancementService e
             if (running is { IsCompleted: false }) return;
             cancellation?.Dispose();
             cancellation = new();
+            Interlocked.Exchange(ref homeDisconnectRequested, 0);
             activeOutputMode = settings.RequestedOutput;
             EnhancementFallback = null; performance.Reset();
             Publish(ConnectionPhase.Preparing, "正在准备连接…");
@@ -95,15 +97,30 @@ public sealed class ControllerService(AppSettings settings, EnhancementService e
         await lifecycle.WaitAsync();
         try {
             bool hadLink = info.HasLink;
+            bool requestedByHome = Interlocked.Exchange(ref homeDisconnectRequested, 0) != 0;
             if (running is { IsCompleted: false }) {
                 Publish(ConnectionPhase.Stopping, "正在安全断开连接…", info.Address);
                 cancellation!.Cancel();
                 await running;
             }
             input = null; performance.Reset();
-            Publish(ConnectionPhase.Idle, hadLink ? "PC 连接已断开。如需回到 NS2，请按 HOME。" : "已取消连接");
+            Publish(ConnectionPhase.Idle, requestedByHome ? "已通过长按 HOME 断开 PC 连接。松开后再按 HOME 可唤醒 NS2。" :
+                hadLink ? "PC 连接已断开。如需回到 NS2，请按 HOME。" : "已取消连接");
             AppLog.Write("info", "连接已停止，虚拟手柄已释放");
         } finally { lifecycle.Release(); }
+    }
+
+    private void RequestHomeDisconnect()
+    {
+        if (Interlocked.Exchange(ref homeDisconnectRequested, 1) != 0) return;
+        AppLog.Write("info", "检测到长按 HOME，正在断开 PC 连接");
+        _ = Task.Run(async () => {
+            try { await StopAsync(); }
+            catch (Exception error) {
+                Interlocked.Exchange(ref homeDisconnectRequested, 0);
+                AppLog.Write("error", "长按 HOME 断开连接失败：" + error);
+            }
+        });
     }
 
     public static async Task<string> CheckBluetoothAsync(bool enable = false, CancellationToken token = default)
@@ -295,7 +312,7 @@ public sealed class ControllerService(AppSettings settings, EnhancementService e
             var response = Find(ResponseUuid);
             var reportCharacteristic = Find(InputUuid);
             Stage("读取摇杆校准");
-            var calibration = await ReadCalibrationsAsync(command, response, physical, lane, token);
+            var calibration = await ReadCalibrationsAsync(command, response, physical, lane, settings.AllPlayerLightsEnabled, token);
             Stage("创建游戏输出");
             await using var audio = activeOutputMode == GameOutputMode.DualSenseExperimental ? await EnhancedAudioGuard.StartAsync(token) : null;
             using IGameOutput output = activeOutputMode == GameOutputMode.Xbox ? new VirtualGamepad() :
@@ -337,8 +354,10 @@ public sealed class ControllerService(AppSettings settings, EnhancementService e
             int powerInfo = 0;
             batteryUnavailable = true; batteryIsSnapshot = false;
             bool stalled = false;
+            bool connectionCueAttempted = false;
             bool accepting = true;
             var outputGate = new object();
+            var homeHold = new HomeHoldDetector();
             BluetoothMotion? motionConnection = null;
             void Received(GattCharacteristic sender, GattValueChangedEventArgs args)
             {
@@ -356,6 +375,10 @@ public sealed class ControllerService(AppSettings settings, EnhancementService e
                         if (!physical.Accepts(source)) return;
                         var decoded = common ? ControllerProtocol.DecodeCommon(packet, calibration[0], calibration[1], settings.Layout, settings.Deadzone, (byte)Volatile.Read(ref powerInfo)) :
                             ControllerProtocol.Decode(packet, calibration[0], calibration[1], settings.Layout, settings.Deadzone);
+                        decoded = decoded with {
+                            Xbox = ControllerProtocol.MapBackButtons(decoded.Xbox, decoded.ExtraButtons, settings.GlMapping, settings.GrMapping)
+                        };
+                        if (homeHold.Update(decoded.ExtraButtons, receivedAt)) RequestHomeDisconnect();
                         if (!physical.Record(source, receivedAt)) return;
                         performance.RecordReport(receivedAt);
                         output.Update(decoded.Xbox, receivedAt);
@@ -415,7 +438,7 @@ public sealed class ControllerService(AppSettings settings, EnhancementService e
                                 try { output.Update(default); nativeMotion.UpdateMotion(null); }
                                 catch (Exception error) { physical.End("游戏输出已断开", error: error); throw; }
                             }
-                        }, lane, physical, token);
+                        }, lane, physical, settings.AllPlayerLightsEnabled, token);
                 }
                 while (physical.IsOpen) {
                     await Task.Delay(250, token);
@@ -429,6 +452,11 @@ public sealed class ControllerService(AppSettings settings, EnhancementService e
                         receiving = !systemSuspended && input is not null && Stopwatch.GetElapsedTime(Interlocked.Read(ref lastTicks)).TotalSeconds <= 1;
                         if (!receiving) { output.Update(default); input = null; rumble?.SetInputAvailable(false);
                             motionSession?.Clear("等待按键输入恢复后重新接收体感…"); motionOutput?.UpdateMotion(null); }
+                    }
+                    if (receiving && !connectionCueAttempted) {
+                        connectionCueAttempted = true;
+                        if (rumble?.BeginTest(HapticTest.DoublePulse) == true)
+                            AppLog.Write("info", "连接完成提示：手柄震动两次");
                     }
                     var health = physical.Snapshot;
                     if (!receiving && !stalled && health.Reports > 0) {
@@ -538,32 +566,54 @@ public sealed class ControllerService(AppSettings settings, EnhancementService e
         catch (Exception error) { AppLog.Write("warn", "蓝牙适配器使用默认连接参数：" + error.Message); return null; }
     }
 
-    private static async Task<StickCalibration[]> ReadCalibrationsAsync(GattCharacteristic command, GattCharacteristic response, InputStreamSession physical, GattOperationLane lane, CancellationToken token)
+    private static async Task<StickCalibration[]> ReadCalibrationsAsync(GattCharacteristic command, GattCharacteristic response,
+        InputStreamSession physical, GattOperationLane lane, bool steadyPlayerLights, CancellationToken token)
     {
         TaskCompletionSource<byte[]>? pending = null;
+        byte expectedCommand = 0, expectedSubcommand = 0;
         void Received(GattCharacteristic sender, GattValueChangedEventArgs args) {
             if (!physical.IsOpen) return;
             try {
                 var data = ReadBuffer(args.CharacteristicValue);
-                if (data.Length >= 8 && data[0] == 2 && data[1] == 1 && data[3] == 4) pending?.TrySetResult(data);
+                if (data.Length >= 8 && data[0] == expectedCommand && data[1] == 1 && data[3] == expectedSubcommand)
+                    pending?.TrySetResult(data);
             } catch (Exception error) { pending?.TrySetException(error); }
         }
         response.ValueChanged += Received;
         try {
             if (await lane.RunAsync("订阅校准响应通知", () => response.WriteClientCharacteristicConfigurationDescriptorAsync(GattClientCharacteristicConfigurationDescriptorValue.Notify), token, 10) != GattCommunicationStatus.Success)
                 throw new InvalidOperationException("无法读取摇杆校准数据");
-            async Task<byte[]> Read(uint address) {
+            async Task<byte[]> Exchange(byte[] request, int timeoutSeconds) {
+                expectedCommand = request[0]; expectedSubcommand = request[3];
                 pending = new(TaskCreationOptions.RunContinuationsAsynchronously);
                 using var writer = new DataWriter();
-                writer.WriteBytes(ControllerProtocol.CalibrationReadRequest(address));
-                if (await lane.RunAsync("读取摇杆校准请求", () => command.WriteValueAsync(writer.DetachBuffer(), GattWriteOption.WriteWithoutResponse), token, 5) != GattCommunicationStatus.Success)
-                    throw new IOException("手柄校准读取请求失败");
-                return ControllerProtocol.ParseCalibrationResponse(await pending.Task.WaitAsync(TimeSpan.FromSeconds(4), token), address);
+                writer.WriteBytes(request);
+                if (await lane.RunAsync($"手柄指令 {request[0]:X2}/{request[3]:X2}", () =>
+                    command.WriteValueAsync(writer.DetachBuffer(), GattWriteOption.WriteWithoutResponse), token, 5) != GattCommunicationStatus.Success)
+                    throw new IOException($"手柄指令 {request[0]:X2}/{request[3]:X2} 写入失败");
+                return await pending.Task.WaitAsync(TimeSpan.FromSeconds(timeoutSeconds), token);
+            }
+            async Task<byte[]> Read(uint address) {
+                var ack = await Exchange(ControllerProtocol.CalibrationReadRequest(address), 4);
+                return ControllerProtocol.ParseCalibrationResponse(ack, address);
             }
             var values = new List<StickCalibration>();
             foreach (var (user, factory) in new (uint, uint)[] { (0x1fc042, 0x130a8), (0x1fc062, 0x130e8) }) {
                 var calibration = ControllerProtocol.ParseCalibration(await Read(user)) ?? ControllerProtocol.ParseCalibration(await Read(factory));
                 values.Add(calibration ?? throw new InvalidDataException("手柄没有有效的摇杆校准数据"));
+            }
+            if (steadyPlayerLights) {
+                try {
+                    foreach (var request in new[] {
+                        ControllerProtocol.PlayerLightsPatternRequest(0x0f),
+                        ControllerProtocol.PlayerLightsFlashingRequest(false)
+                    }) {
+                        var ack = await Exchange(request, 2);
+                        if (ack.Length < 6 || ack[5] != 0x78) throw new IOException($"手柄拒绝灯光指令 {request[0]:X2}/{request[3]:X2}");
+                        AppLog.Write("info", $"手柄灯光指令 {request[0]:X2}/{request[3]:X2} 已确认 · {Convert.ToHexString(ack)}");
+                    }
+                } catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+                catch (Exception error) { AppLog.Write("warn", "四灯全亮设置未确认，按键连接继续：" + error.Message); }
             }
             return values.ToArray();
         } finally {

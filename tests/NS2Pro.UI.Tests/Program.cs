@@ -64,6 +64,35 @@ internal static class Program
                             throw new Exception("Mapping selection is not synchronized back to overview");
                         overviewOptions[initialLayout].IsChecked = true;
                         Passed.Add("Both overview presets update settings immediately; selection synchronizes in both directions with mapping");
+                        var mappingLive = PageLive("mapping");
+                        var glMapping = (Microsoft.UI.Xaml.Controls.ComboBox)mappingLive.GetType().GetField("backGlMapping")!.GetValue(mappingLive)!;
+                        var grMapping = (Microsoft.UI.Xaml.Controls.ComboBox)mappingLive.GetType().GetField("backGrMapping")!.GetValue(mappingLive)!;
+                        var originalGl = layoutSettings.GlMapping; var originalGr = layoutSettings.GrMapping;
+                        if (glMapping.Items.Count != 17 || grMapping.Items.Count != 17)
+                            throw new Exception("Back-button mapping does not expose the complete supported target set");
+                        glMapping.SelectedIndex = 5; grMapping.SelectedIndex = 6;
+                        if (layoutSettings.GlMapping != NS2Pro.Core.GameButtonTarget.LeftBumper ||
+                            layoutSettings.GrMapping != NS2Pro.Core.GameButtonTarget.RightBumper)
+                            throw new Exception("GL/GR selections do not update the live game mapping immediately");
+                        glMapping.SelectedIndex = 0; grMapping.SelectedIndex = 0;
+                        if (layoutSettings.GlMapping != NS2Pro.Core.GameButtonTarget.None ||
+                            layoutSettings.GrMapping != NS2Pro.Core.GameButtonTarget.None)
+                            throw new Exception("Back-button mappings cannot be disabled independently");
+                        glMapping.SelectedIndex = System.Array.FindIndex(NS2Pro.Core.GameButtonTarget.GetValues<NS2Pro.Core.GameButtonTarget>(),
+                            target => target == originalGl);
+                        grMapping.SelectedIndex = System.Array.FindIndex(NS2Pro.Core.GameButtonTarget.GetValues<NS2Pro.Core.GameButtonTarget>(),
+                            target => target == originalGr);
+                        Passed.Add("GL and GR expose independent, immediately applied standard game-button mappings");
+                        var playerLights = (Microsoft.UI.Xaml.Controls.ToggleSwitch)window.GetType().GetField("playerLightsToggle", Private)!.GetValue(window)!;
+                        var playerLightsHint = (Microsoft.UI.Xaml.Controls.TextBlock)window.GetType().GetField("playerLightsHint", Private)!.GetValue(window)!;
+                        var savedPlayerLights = layoutSettings.AllPlayerLightsEnabled;
+                        if (!playerLights.IsOn || !savedPlayerLights || !playerLightsHint.Text.Contains("四灯常亮"))
+                            throw new Exception("Four player lights are not enabled by default in the settings UI");
+                        playerLights.IsOn = false;
+                        if (layoutSettings.AllPlayerLightsEnabled || !playerLightsHint.Text.Contains("默认闪烁"))
+                            throw new Exception("Disabling steady player lights does not update the saved preference");
+                        playerLights.IsOn = savedPlayerLights;
+                        Passed.Add("Four player lights default on and the fallback flashing preference is configurable");
                         window.GetType().GetMethod("SelectPage", Private)!.Invoke(window, ["overview"]);
                         window.Content.UpdateLayout();
                         var optionGroup = (Microsoft.UI.Xaml.Controls.StackPanel)overviewOptions.Values.First().Parent;

@@ -37,7 +37,8 @@ internal sealed class BluetoothMotion : IAsyncDisposable
 
     public static async Task<BluetoothMotion> StartAsync(GattCharacteristic input, GattCharacteristic proInput, GattCharacteristic command,
         GattCharacteristic response, MotionSession samples, ViiperGamepad output, Func<bool> canReceive,
-        Action<byte[], long> commonInput, Action<bool> commonModeChanged, GattOperationLane lane, InputStreamSession physical, CancellationToken token)
+        Action<byte[], long> commonInput, Action<bool> commonModeChanged, GattOperationLane lane, InputStreamSession physical,
+        bool steadyPlayerLights, CancellationToken token)
     {
         var connection = new BluetoothMotion(input, proInput, command, response, samples, output, canReceive, commonInput, lane, physical);
         try {
@@ -72,6 +73,7 @@ internal sealed class BluetoothMotion : IAsyncDisposable
                     }
                 }
             }
+            if (steadyPlayerLights) await connection.ApplySteadyPlayerLightsAsync(token);
             AppLog.Write("info", connection.CommonInputIsPrimary ? "六轴已收到真实数据 · 公共报告承载按键与体感 · 输入通道保持固定，电量保留上次读取" :
                 "六轴已收到真实数据 · 与原按键通道并行");
             return connection;
@@ -95,8 +97,19 @@ internal sealed class BluetoothMotion : IAsyncDisposable
             }
             samples.Unavailable("体感初始化未完成，按键与震动可继续使用。请断开后重试。");
             AppLog.Write("warn", "可选体感初始化失败：" + error.Message);
+            if (steadyPlayerLights) await connection.ApplySteadyPlayerLightsAsync(token);
             return connection;
         }
+    }
+
+    private async Task ApplySteadyPlayerLightsAsync(CancellationToken token)
+    {
+        try {
+            await WriteCommandAsync(ControllerProtocol.PlayerLightsPatternRequest(0x0f), token);
+            await WriteCommandAsync(ControllerProtocol.PlayerLightsFlashingRequest(false), token);
+            AppLog.Write("info", "四灯全亮及关闭闪烁已应用");
+        } catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+        catch (Exception error) { AppLog.Write("warn", "四灯全亮设置未确认，体感与按键连接继续：" + error.Message); }
     }
 
     private async Task SubscribeAsync(GattCharacteristic characteristic, CancellationToken token)
@@ -125,7 +138,9 @@ internal sealed class BluetoothMotion : IAsyncDisposable
             var ack = await completion.Task.WaitAsync(TimeSpan.FromSeconds(2), token);
             if (request[0] == 0x0c && (ack.Length < 12 || ack.AsSpan(8, 4).ContainsAnyExcept((byte)0)))
                 throw new IOException("手柄未确认体感配置");
-            AppLog.Write("info", $"体感指令 {request[0]:X2}/{request[3]:X2} 已确认 · {Convert.ToHexString(ack)}");
+            if (request[0] == 0x09 && (ack.Length < 6 || ack[5] != 0x78))
+                throw new IOException("手柄拒绝灯光指令");
+            AppLog.Write("info", $"手柄指令 {request[0]:X2}/{request[3]:X2} 已确认 · {Convert.ToHexString(ack)}");
         } finally { lock (ackGate) { if (ReferenceEquals(pending, completion)) pending = null; } }
     }
 

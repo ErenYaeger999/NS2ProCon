@@ -13,7 +13,7 @@ public readonly record struct HapticFrame(HapticMotor Left, HapticMotor Right)
     public static HapticFrame Silent => default;
 }
 
-public enum HapticTest { Low, High, Left, Right, Click, Pulses }
+public enum HapticTest { Low, High, Left, Right, Click, Pulses, DoublePulse }
 
 /// <summary>Switch 2 Pro BLE vibration, separate from USB HID output reports.</summary>
 public static class HapticProtocol
@@ -37,7 +37,9 @@ public static class HapticProtocol
     {
         double seconds = elapsed.TotalSeconds;
         bool on = test switch { HapticTest.Click => seconds < .06,
-            HapticTest.Pulses => seconds < .9 && seconds % .3 < .07, _ => seconds < .65 };
+            HapticTest.Pulses => seconds < .9 && seconds % .3 < .07,
+            HapticTest.DoublePulse => seconds is >= 0 and < .07 or >= .28 and < .35,
+            _ => seconds < .65 };
         if (!on) return default;
         var low = new HapticMotor(.55, 0);
         var high = new HapticMotor(0, .55);
@@ -48,7 +50,7 @@ public static class HapticProtocol
     }
 
     public static TimeSpan TestDuration(HapticTest test) => TimeSpan.FromSeconds(test switch {
-        HapticTest.Click => .12, HapticTest.Pulses => 1, _ => .75 });
+        HapticTest.Click => .12, HapticTest.Pulses => 1, HapticTest.DoublePulse => .55, _ => .75 });
 
     public static byte[] EncodeBluetooth(HapticFrame frame, byte sequence, double strength)
     {

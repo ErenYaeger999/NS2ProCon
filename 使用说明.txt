@@ -1,14 +1,21 @@
 NS2Pro手柄PC连接器
 
-推荐从 GitHub Release 下载并安装：
-https://github.com/ErenYaeger999/NS2ProCon/releases/latest
+本版本是基于原作者 NS2ProCon 的独立 Fork，不是原作者官方发布。
+下载与版本说明：
+https://github.com/GReatest2SHAREGEE/NS2ProCon/releases/latest
+原作者项目：
+https://github.com/ErenYaeger999/NS2ProCon
 
 1. 打开应用，首次进入按连接指南检查环境。
 2. 拔掉 USB，点击连接手柄，再长按顶部 SYNC，直到指示灯循环闪烁。
 3. 连接成功后即可开始游戏，或到手柄测试页查看按键与双摇杆。
-4. 回到 NS2：先断开 PC，再按 HOME，无需重新配对。
+4. 回到 NS2：PC 连接时长按 HOME 3 秒断开，再按 HOME 唤醒主机，无需重新配对。
 
-连接后指示灯持续闪烁属于正常现象。回到 NS2 时，先断开 PC 连接，再按 HOME。
+需要自定义背键时，在「按键映射」中分别设置 GL 和 GR 的游戏输出按键；选择「不映射」即可关闭。
+连接 PC 后默认四灯全亮；可在「设置与诊断」中关闭，恢复手柄默认闪烁。
+连接完成且游戏输出就绪后，手柄会震动两次作为提示；关闭游戏震动时不会提示。
+
+关闭四灯全亮后，连接时指示灯闪烁属于正常现象。回到 NS2 时，长按 HOME 3 秒断开 PC，再按 HOME 唤醒。
 点叉默认断开并退出，最小化保持连接；可在设置中主动开启后台运行。
 
 功能、系统要求、空间占用与致谢见 README.md。
@@ -16,4 +23,5 @@ Start-PC.cmd 和 tools 中的 Python 程序为开发诊断后备，需要自行�
 它们不包含在安装版中，也不要与原生应用同时连接手柄。
 后备脚本默认发现处于 SYNC 的 Pro 手柄，可用 --address 指定蓝牙地址。
 
-联系与反馈：945558278@qq.com
+原作者联系与反馈：945558278@qq.com
+本 Fork 说明：https://github.com/GReatest2SHAREGEE/NS2ProCon

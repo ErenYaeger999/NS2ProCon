@@ -30,6 +30,12 @@ internal static class HapticChecks
         Check(HapticProtocol.TestFrame(HapticTest.Right, TimeSpan.Zero).Left.IsSilent, "right identification leaves left quiet");
         Check(HapticProtocol.TestFrame(HapticTest.Click, TimeSpan.FromMilliseconds(70)).IsSilent, "click has a short finite envelope");
         Check(HapticProtocol.TestFrame(HapticTest.Pulses, TimeSpan.FromMilliseconds(150)).IsSilent, "pulse silence is encoded");
+        Check(!HapticProtocol.TestFrame(HapticTest.DoublePulse, TimeSpan.Zero).IsSilent &&
+            HapticProtocol.TestFrame(HapticTest.DoublePulse, TimeSpan.FromMilliseconds(150)).IsSilent &&
+            !HapticProtocol.TestFrame(HapticTest.DoublePulse, TimeSpan.FromMilliseconds(300)).IsSilent &&
+            HapticProtocol.TestFrame(HapticTest.DoublePulse, TimeSpan.FromMilliseconds(450)).IsSilent &&
+            HapticProtocol.TestDuration(HapticTest.DoublePulse) == TimeSpan.FromSeconds(.55),
+            "connection cue produces exactly two bounded haptic pulses");
 
         var records = new ConcurrentQueue<byte[]>();
         int inFlight = 0, maximumFlight = 0;

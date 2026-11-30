@@ -47,7 +47,7 @@ public sealed class ConnectionGuideView : UserControl
             SyncHint.ForText(Label("点击下方「开始连接」，再长按手柄顶部的 SYNC 小圆键，直到指示灯循环闪烁。", 14)),
             new Border { Background = Brush(AppPalette.Soft), CornerRadius = new(10), Padding = new(15), Child = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12, Children = {
                 new Border { Width = 36, Height = 36, CornerRadius = new(18), Background = Brush(AppPalette.Accent), Child = new FontIcon { Glyph = "\uE895", FontSize = 18, Foreground = Brush("FFFFFF") } },
-                new StackPanel { Spacing = 2, Children = { SyncHint.ForText(Label("长按顶部 SYNC", 14, true)), SyncHint.ForText(Label("连接 PC 请用 SYNC；回 NS2 前先断开 PC 连接。", 12)) } }
+                new StackPanel { Spacing = 2, Children = { SyncHint.ForText(Label("长按顶部 SYNC", 14, true)), SyncHint.ForText(Label("连接 PC 请用 SYNC；回 NS2 可长按 HOME 断开。", 12)) } }
             } } }, SyncHint.ForText(connectionStatus)
         } };
         start.Style = (Style)Application.Current.Resources["AccentButtonStyle"];
@@ -56,7 +56,7 @@ public sealed class ConnectionGuideView : UserControl
         var tips = new StackPanel { Spacing = 9, Children = {
             SyncHint.ForText(Label("• 请确认 USB 已拔掉，并长按 SYNC，让指示灯循环闪烁。", 12)),
             Label("• 关闭其他正在接管这只手柄的连接工具，再重新尝试。", 12),
-            Label("• 回到 NS2：先在应用中断开 PC 连接，再按 HOME。", 12)
+            Label("• 回到 NS2：PC 连接时长按 HOME 3 秒断开，再按 HOME 唤醒主机。", 12)
         } };
         var discover = new Button { Content = "改为发现新手柄" };
         discover.Click += async (_, _) => {

@@ -12,12 +12,15 @@ public sealed class AppSettings
     public static string DataDirectory => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NS2Pro", IsPreview ? "Preview" : "");
     public static string FilePath => Path.Combine(DataDirectory, "settings.json");
     public ButtonLayout Layout { get; set; } = ButtonLayout.Labels;
+    public GameButtonTarget GlMapping { get; set; } = GameButtonTarget.None;
+    public GameButtonTarget GrMapping { get; set; } = GameButtonTarget.None;
     public double Deadzone { get; set; } = .06;
     public string Theme { get; set; } = "Light";
     public bool CloseToTray { get; set; }
     public bool AutoStartConnection { get; set; }
     public bool RumbleEnabled { get; set; } = true;
     public double RumbleStrength { get; set; } = .65;
+    public bool AllPlayerLightsEnabled { get; set; } = true;
     public GameOutputMode OutputMode { get; set; }
     public int ViiperPort { get; set; } = 3242;
     public bool ManageHapticBackend { get; set; } = true;
@@ -39,6 +42,8 @@ public sealed class AppSettings
         HasSeenConnectionGuide |= HasCompletedFirstConnection;
         ConnectionNoticeDismissCount = Math.Clamp(ConnectionNoticeDismissCount, 0, 3);
         if (!Enum.IsDefined(Layout)) Layout = ButtonLayout.Labels;
+        if (!Enum.IsDefined(GlMapping)) GlMapping = GameButtonTarget.None;
+        if (!Enum.IsDefined(GrMapping)) GrMapping = GameButtonTarget.None;
         Deadzone = double.IsFinite(Deadzone) ? Math.Clamp(Deadzone, 0, .3) : .06;
         RumbleStrength = double.IsFinite(RumbleStrength) ? Math.Clamp(RumbleStrength, 0, 1) : .65;
         if (!Enum.IsDefined(OutputMode)) OutputMode = GameOutputMode.Xbox;
