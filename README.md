@@ -1,8 +1,12 @@
 # NS2Pro手柄PC连接器
 
+> **独立 Fork 说明**：本仓库由 `GReatest2SHAREGEE` 基于原作者 `ErenYaeger999` 的 [NS2ProCon](https://github.com/ErenYaeger999/NS2ProCon) 修改，不是原作者官方发布，也不表示原作者对本次修改的认可或背书。原项目及本衍生版本继续采用 MIT 许可证；原作者版权、第三方许可证和素材声明均保留。
+
 **近期更新**
 
-- **v0.9**：增强模式新增 DualSense 六轴体感、静置校准与实时测试，补齐首次使用引导；完善连接恢复与诊断，提升稳定性和使用体验。
+- **v0.9.2（本 Fork）**：新增 GL / GR 背键自由映射、默认四灯常亮、连接完成双震动，并支持长按 HOME 3 秒断开 PC；移除会争抢 NS2 重连广播的自动连接逻辑。
+- **v0.9.1**：修复六轴公共输入切换、输入断流恢复、GATT 会话生命周期和诊断信息，提升连接稳定性。
+- **v0.9.0**：增强模式新增 DualSense 六轴体感、静置校准与实时测试，补齐首次使用引导。
 - **v0.8**：新增可选 DualSense 触觉增强与组件自动管理，自动保持音频设备；完善连接取消、更换手柄、运行状态和诊断，提升使用体验与稳定性。
 - **v0.7**：新增通用游戏震动、震动测试与强度调节，支持更新提醒和原位升级。
 - **v0.6**：首次公开发布，支持无线连接、实时手柄测试与布局切换，并采用 MIT 开源协议。
@@ -11,7 +15,7 @@
 
 通过蓝牙把 Nintendo Switch 2 Pro Controller 无线连接到 Windows，默认输出为 Xbox 360 / XInput 手柄，保留原有 NS2 配对。
 
-[下载 v0.9.1 安装版（Windows x64）](https://github.com/ErenYaeger999/NS2ProCon/releases/download/v0.9.1/NS2Pro-0.9.1-win-x64-setup.exe) · [全部版本与附件](https://github.com/ErenYaeger999/NS2ProCon/releases)
+发布包：[本 Fork 的 Releases](https://github.com/GReatest2SHAREGEE/NS2ProCon/releases) · [原作者项目](https://github.com/ErenYaeger999/NS2ProCon) · [上游 Releases](https://github.com/ErenYaeger999/NS2ProCon/releases)
 
 <p align="center">
   <img src="docs/images/overview.png" width="1000" alt="NS2Pro手柄PC连接器实际运行界面：增强模式已连接，按键实时高亮，回报率、本机转发耗时和电量">
@@ -33,7 +37,7 @@
 - **托盘操作**：右键连接、取消等待、断开或退出；单实例运行，重复打开会恢复现有窗口。
 - **更新提醒**：启动后检查最新正式版，有新版时提供 Release 下载入口，设置中也可手动检查。
 
-当前正式版支持按键、摇杆、电量、充电状态和通用游戏震动。HOME、截图、C 可检测；GL / GR 除检测外，还可分别映射到标准 Xbox / XInput 游戏按键；耳机音频暂未支持。增强模式另提供 [DualSense 六轴体感](docs/motion.md)，已通过本机手柄读取、校准与虚拟输出验证；具体游戏体感支持需分别确认。
+本分支 v0.9.2 支持按键、摇杆、电量、充电状态和通用游戏震动。HOME、截图、C 可检测；GL / GR 除检测外，还可分别映射到标准 Xbox / XInput 游戏按键；耳机音频暂未支持。增强模式另提供 [DualSense 六轴体感](docs/motion.md)，已通过本机手柄读取、校准与虚拟输出验证；具体游戏体感支持需分别确认。
 
 ## 系统要求与安装
 
@@ -105,7 +109,7 @@
 
 ## 空间占用
 
-v0.9.1 大小（MiB，取整）：
+v0.9.2 大小（MiB，取整；发布文件以本 Fork 的 Release 校验值为准）：
 
 | 内容 | 大小 |
 | --- | ---: |
@@ -136,6 +140,8 @@ v0.9.1 大小（MiB，取整）：
 ## 许可证
 
 本项目原创代码采用 [MIT 许可证](LICENSE)，允许商业使用、修改和再分发，须保留版权和许可声明。
+
+本 Fork 按 MIT 许可证保留原作者版权、许可证和项目声明。Fork 中新增的修改同样在上述 MIT 条款下提供。`NS2Pro`、Nintendo Switch 及相关商标归原权利人所有；本 Fork 不使用这些名称暗示原作者、任天堂或微软的官方认可。
 
 第三方组件和素材仍适用各自的许可；任天堂标志等第三方内容不在本项目的 MIT 授权范围内，相关版权与商标权归原权利人所有。来源见下方致谢，安装版和便携版均附带项目 `LICENSE.txt`，第三方许可保存在发布目录的 `Licenses` 文件夹。
 
