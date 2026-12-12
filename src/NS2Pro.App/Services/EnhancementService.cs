@@ -14,7 +14,6 @@ public sealed class EnhancementService(Func<int, CancellationToken, Task> valida
     private CancellationTokenSource? operation;
     private OwnedBackendProcess? backend;
     private volatile EnhancementStatus status = new(EnhancementPhase.Unchecked, "先检测已有组件，缺少时再提示安装。");
-    private bool hostVerified;
     public EnhancementStatus Status => status;
     private static string Root => Path.Combine(AppSettings.DataDirectory, "Enhancement");
     private static string ComponentRoot => Path.Combine(Root, "Backend");
@@ -37,7 +36,6 @@ public sealed class EnhancementService(Func<int, CancellationToken, Task> valida
         try {
             operation = CancellationTokenSource.CreateLinkedTokenSource(caller.Token);
             token = operation.Token;
-            if (verifyAgain) hostVerified = false;
             Set(EnhancementPhase.Checking, "正在检查增强环境…");
             if (!settings.ManageHapticBackend) {
                 try { await ViiperGamepad.ProbeAsync(settings.ViiperPort, token); }
@@ -46,9 +44,7 @@ public sealed class EnhancementService(Func<int, CancellationToken, Task> valida
                         $"当前设置仅连接本机端口 {settings.ViiperPort}，不会启动后端。安装组件或重启电脑不会改变此设置。" + error.Message);
                     AppLog.Write("warn", "外部增强后端不可用：" + error.Message); return false;
                 }
-                Set(EnhancementPhase.Validating, "正在验证已有后端的虚拟手柄和触觉音频…");
-                await validateHost(settings.ViiperPort, token);
-                Set(EnhancementPhase.Ready, "已有后端已就绪，可连接手柄后启动游戏。"); return true;
+                return await CompletePreparationAsync(settings.ViiperPort, install, verifyAgain, token);
             }
             Directory.CreateDirectory(Root);
             if (RebootRequirement.IsPending(RestartMarker)) { Set(EnhancementPhase.RestartRequired, "组件已安装，请先重启电脑，再重新检测。"); return false; }
@@ -101,11 +97,7 @@ public sealed class EnhancementService(Func<int, CancellationToken, Task> valida
             }
             token.ThrowIfCancellationRequested();
             await StartOwnedAsync(token);
-            if (!hostVerified) {
-                Set(EnhancementPhase.Validating, "正在验证虚拟手柄与触觉音频通道…");
-                await validateHost(EnhancementComponents.ApiPort, token); hostVerified = true;
-            }
-            Set(EnhancementPhase.Ready, "增强环境已就绪，可连接手柄后启动游戏。"); return true;
+            return await CompletePreparationAsync(EnhancementComponents.ApiPort, install, verifyAgain, token);
         } catch (OperationCanceledException) when (!token.IsCancellationRequested) {
             ResetOwned();
             Set(EnhancementPhase.Error, "增强环境准备超时，请检查网络或稍后重试。", detail: "下载或环境检测超时；已下载且通过校验的组件会继续复用。"); return false;
@@ -124,6 +116,45 @@ public sealed class EnhancementService(Func<int, CancellationToken, Task> valida
             }
             operation?.Dispose(); operation = null; gate.Release();
         }
+    }
+
+    // Only an explicit test or installation should plug in a temporary USB audio device.
+    // For normal connections the physical session verifies its own output before forwarding.
+    internal async Task<bool> CompletePreparationAsync(int port, bool install, bool verifyAgain, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (install || verifyAgain) {
+            Set(EnhancementPhase.Validating, "正在验证虚拟手柄与触觉音频通道…");
+            await validateHost(port, token);
+            token.ThrowIfCancellationRequested();
+            Set(EnhancementPhase.Ready, "虚拟手柄与触觉音频已通过检测，可连接手柄。");
+        } else {
+            Set(EnhancementPhase.Ready, "增强后端已就绪，连接手柄时会验证触觉音频。");
+        }
+        return true;
+    }
+
+    internal async Task<GameOutputSession> OpenForConnectionAsync(int port, CancellationToken token)
+    {
+        using var caller = CancellationTokenSource.CreateLinkedTokenSource(token, lifetime.Token);
+        await gate.WaitAsync(caller.Token);
+        var prepared = status;
+        try {
+            Set(EnhancementPhase.Validating, "正在验证本次连接的虚拟手柄与触觉音频…");
+            var session = await HapticEnvironmentProbe.OpenVerifiedAsync(port, caller.Token);
+            Set(EnhancementPhase.Ready, "虚拟手柄与触觉音频已通过检测。");
+            return session;
+        } catch (Exception error) when (caller.IsCancellationRequested) {
+            // A cancelled attempt doesn't invalidate the preflight or require Xbox on retry.
+            status = prepared;
+            throw new OperationCanceledException("已取消本次连接。", error, caller.Token);
+        } catch (Exception error) {
+            ResetOwned();
+            string detail = error is OperationCanceledException or TimeoutException ? "虚拟手柄初始化超时。" : error.Message;
+            Set(EnhancementPhase.Error, "增强输出验证未完成，可重新检测或使用通用模式。", detail: detail);
+            AppLog.Write("warn", "增强输出验证失败：" + detail);
+            throw;
+        } finally { gate.Release(); }
     }
 
     private async Task StartOwnedAsync(CancellationToken token)
@@ -177,7 +208,7 @@ public sealed class EnhancementService(Func<int, CancellationToken, Task> valida
         try { return processes.Any(p => !p.HasExited); }
         finally { foreach (var process in processes) process.Dispose(); }
     }
-    private void ResetOwned() { if (backend is not null) BackendAccess.Clear(); backend?.Dispose(); backend = null; hostVerified = false; }
+    private void ResetOwned() { if (backend is not null) BackendAccess.Clear(); backend?.Dispose(); backend = null; }
     public async Task StopOwnedAsync()
     {
         await gate.WaitAsync();

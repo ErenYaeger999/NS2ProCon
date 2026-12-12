@@ -18,9 +18,11 @@ public sealed partial class MainWindow
 {
     private void BuildMappingPage()
     {
-        title.Text = "按键映射"; subtitle.Text = "选择 ABXY 布局，立即应用到游戏输出。";
+        title.Text = "按键映射"; subtitle.Text = "设置背键和 ABXY 布局，更改立即生效。";
+        rearEditor = new(this);
+        page.Children.Add(rearEditor.View);
+        page.Children.Add(ConnectionRow(Text("ABXY 布局", 17, true), live.mappingExample));
         page.Children.Add(Columns(LayoutCard(ButtonLayout.Labels), LayoutCard(ButtonLayout.Positions), 1, 1));
-        page.Children.Add(live.mappingExample);
         var detail = new StackPanel { Spacing = 14, Children = { Text("通用映射", 17, true), Text("NS2Pro 手柄  →  游戏逻辑按键", 11, false, AppPalette.Muted) } };
         detail.Children.Add(Columns(MappingTile("肩键", Keycaps(false, false, "L", "R"), Keycaps(true, false, "LB", "RB")),
             MappingTile("扳机", Keycaps(false, false, "ZL", "ZR"), Keycaps(true, false, "LT", "RT")), 1, 1));
@@ -28,7 +30,7 @@ public sealed partial class MainWindow
             MappingTile("摇杆按下", Keycaps(false, true, "L↓", "R↓"), Keycaps(true, true, "LS", "RS")), 1, 1));
         detail.Children.Add(Columns(MappingTile("十字键", DirectionPad(false), DirectionPad(true)),
             MappingTile("双摇杆", Keycaps(false, true, "L", "R"), Keycaps(true, true, "L", "R")), 1, 1));
-        detail.Children.Add(Text("布局按 ABXY 逻辑键转换；增强模式再转换为 DualSense，游戏图标由游戏决定。HOME、截图、C、GL / GR 仅用于检测，暂未映射到游戏输出。", 11, false, AppPalette.Muted));
+        detail.Children.Add(Text("增强模式会把逻辑按键转换为 DualSense 输出，图标由游戏决定。HOME、截图和 C 键仅用于检测。", 12, false, AppPalette.Muted));
         page.Children.Add(Card(detail, 24));
         var deadzone = new StackPanel { Spacing = 10, Children = { Text("摇杆死区", 17, true), Text("松开摇杆观察中心偏移。调整时比较原始幅度与游戏收到的输出幅度。", 12, false, AppPalette.Muted) } };
         var value = Text($"{settings.Deadzone:P0}", 14, true, AppPalette.AccentText);
@@ -116,6 +118,7 @@ public sealed partial class MainWindow
 
     private void UpdateMappingSummary()
     {
+        rearEditor?.Refresh();
         foreach (var cached in cachedPages.Values) {
             if (cached.Live.layoutOptions.Count == 0) continue;
             cached.Live.mappingExample.Text = MappingExample();

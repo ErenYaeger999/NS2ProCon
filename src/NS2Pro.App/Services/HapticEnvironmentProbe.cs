@@ -12,39 +12,81 @@ public static class HapticEnvironmentProbe
     private const string Container = "System.Devices.ContainerId";
     public static async Task VerifyAsync(int port, CancellationToken token)
     {
-        var caller = token;
-        var started = Stopwatch.GetTimestamp();
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
-        deadline.CancelAfter(TimeSpan.FromSeconds(20)); token = deadline.Token;
-        var before = await DualSenseDiscovery.CaptureAsync(token);
-        await using var audio = await EnhancedAudioGuard.StartAsync(token);
-        using var device = await ViiperGamepad.CreateAsync(port, token);
-        audio?.ControllerCreated();
-        device.Reset();
-        var clock = Stopwatch.StartNew();
-        while (clock.Elapsed < TimeSpan.FromSeconds(15)) {
-            token.ThrowIfCancellationRequested();
-            if (!device.FeedbackAvailable) throw new IOException("触觉后端连接中断，请重新检测。");
-            var container = await DualSenseDiscovery.FindNewAsync(before, token);
-            if (container != Guid.Empty) {
-                var renderers = await DeviceInformation.FindAllAsync(MediaDevice.GetAudioRenderSelector(), new[] { Container }).AsTask(token);
-                if (renderers.Any(d => d.Properties.TryGetValue(Container, out var id) &&
-                    Guid.TryParse(id?.ToString(), out var value) && value == container)) {
-                    // Output is verified. Optional protection must not turn a slow microphone
-                    // enumeration into a failed output check. Keep respecting user cancellation.
-                    var remaining = TimeSpan.FromSeconds(20) - Stopwatch.GetElapsedTime(started);
-                    if (audio is not null && remaining > TimeSpan.Zero)
-                        await audio.WaitForProtectionAsync(caller, remaining);
-                    caller.ThrowIfCancellationRequested();
-                    if (!device.FeedbackAvailable) throw new IOException("验证期间触觉后端已断开，请重新检测。");
-                    return;
-                }
-            }
-            await Task.Delay(250, token);
-        }
-        throw new IOException("Windows 尚未准备好虚拟手柄的触觉音频通道。若刚安装驱动，请先重启；否则稍后重新检测。");
+        await using var test = await OpenVerifiedAsync(port, token);
     }
 
+    internal static async Task<GameOutputSession> OpenVerifiedAsync(int port, CancellationToken caller)
+    {
+        var started = Stopwatch.GetTimestamp();
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(caller);
+        deadline.CancelAfter(TimeSpan.FromSeconds(20));
+        var token = deadline.Token;
+        var audio = await EnhancedAudioGuard.StartAsync(token);
+        ControllerIdentity[] before;
+        GameOutputSession session;
+        try {
+            before = audio?.Before ?? await DualSenseDiscovery.CaptureAsync(token);
+            token.ThrowIfCancellationRequested();
+            var device = await ViiperGamepad.CreateAsync(port, token, () => audio?.ControllerCreated());
+            session = new(GameOutputMode.DualSenseExperimental, device, audio);
+        } catch {
+            if (audio is not null) await audio.DisposeAsync();
+            throw;
+        }
+
+        var clock = Stopwatch.StartNew();
+        async Task<bool> HasRendererAsync()
+        {
+            // The guard already checked the new HID, USBIP ancestry and audio container.
+            // A failed or slow optional guard must not prevent independent validation.
+            if (audio is not null) {
+                if (audio.OwnedEndpoints.Any(e => e.Active && e.Flow == AudioFlow.Render && e.Container != Guid.Empty))
+                    return true;
+                if (audio.Warning is null && clock.Elapsed < TimeSpan.FromSeconds(1)) return false;
+            }
+            var container = await DualSenseDiscovery.FindNewAsync(before, token);
+            if (container == Guid.Empty) return false;
+            var renderers = await DeviceInformation.FindAllAsync(MediaDevice.GetAudioRenderSelector(), new[] { Container }).AsTask(token);
+            return renderers.Any(d => d.Properties.TryGetValue(Container, out var id) &&
+                Guid.TryParse(id?.ToString(), out var value) && value == container);
+        }
+        async Task WaitForAudioAsync()
+        {
+            var remaining = TimeSpan.FromSeconds(20) - Stopwatch.GetElapsedTime(started);
+            if (audio is not null && remaining > TimeSpan.Zero)
+                await audio.WaitForProtectionAsync(caller, remaining);
+        }
+        return await ValidateAttachedAsync(session, HasRendererAsync, WaitForAudioAsync, token, caller);
+    }
+
+    internal static async Task<GameOutputSession> ValidateAttachedAsync(GameOutputSession session, Func<Task<bool>> hasRenderer,
+        Func<Task> waitForAudio, CancellationToken deadline, CancellationToken caller)
+    {
+        try {
+            var device = session.Output;
+            var clock = Stopwatch.StartNew();
+            deadline.ThrowIfCancellationRequested();
+            device.Reset();
+            while (clock.Elapsed < TimeSpan.FromSeconds(15)) {
+                deadline.ThrowIfCancellationRequested();
+                if (!device.FeedbackAvailable) throw new IOException("触觉后端连接中断，请重新检测。");
+                if (await hasRenderer()) {
+                    deadline.ThrowIfCancellationRequested();
+                    // Only optional audio protection remains. A spent time budget here
+                    // must not turn an already verified renderer into a failed output.
+                    await waitForAudio();
+                    caller.ThrowIfCancellationRequested();
+                    if (!device.FeedbackAvailable) throw new IOException("验证期间触觉后端已断开，请重新检测。");
+                    return session;
+                }
+                await Task.Delay(100, deadline);
+            }
+            throw new IOException("Windows 尚未准备好虚拟手柄的触觉音频通道。若刚安装驱动，请先重启；否则稍后重新检测。");
+        } catch {
+            await session.DisposeAsync();
+            throw;
+        }
+    }
 }
 
 internal static class DualSenseDiscovery

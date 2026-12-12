@@ -41,7 +41,6 @@ public sealed partial class MainWindow : Window
     private TextBlock addressText => live.addressText;
     private TextBlock hzText => live.hzText;
     private TextBlock batteryText => live.batteryText;
-    private TextBlock inputText => live.inputText;
     private ControllerFaceView controllerView => live.controllerView;
     private StickPlot leftPlot => live.leftPlot;
     private StickPlot rightPlot => live.rightPlot;
@@ -53,7 +52,6 @@ public sealed partial class MainWindow : Window
     private TextBlock rightOffset => live.rightOffset;
     private ProgressBar leftTrigger => live.leftTrigger;
     private ProgressBar rightTrigger => live.rightTrigger;
-    private TextBlock xboxButtons => live.xboxButtons;
     private TextBox logBox => live.logBox;
     private Button connectButton => live.connectButton;
     private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromMilliseconds(33) };
@@ -140,6 +138,9 @@ public sealed partial class MainWindow : Window
             UpdateLiveInput();
         };
         VisibilityChanged += (_, _) => UpdateRefreshRate();
+        Activated += (_, args) => {
+            if (args.WindowActivationState == WindowActivationState.Deactivated) rearEditor?.Cancel();
+        };
         AppWindow.Changed += (_, args) => {
             if (args.DidPresenterChange || args.DidVisibilityChange || args.DidSizeChange) UpdateRefreshRate();
         };
@@ -203,8 +204,6 @@ public sealed partial class MainWindow : Window
         public BatteryIcon batteryIcon => battery ??= new();
         public readonly TextBlock batteryState = new() { FontSize = 12, Foreground = Brush(AppPalette.Muted), Visibility = Visibility.Collapsed };
         public readonly TextBlock outputStatus = Text("", 14, true);
-        private TextBlock? _inputText;
-        public TextBlock inputText => _inputText ??= Text("等待手柄连接", 12, false, AppPalette.Muted);
         public ControllerFaceView? Model;
         public ControllerFaceView controllerView => Model ??= new();
         private StickPlot? left, right;
@@ -231,8 +230,6 @@ public sealed partial class MainWindow : Window
         public TextBlock leftTriggerState => _leftTriggerState ??= Text("等待输入", 12, false, AppPalette.Muted);
         private TextBlock? _rightTriggerState;
         public TextBlock rightTriggerState => _rightTriggerState ??= Text("等待输入", 12, false, AppPalette.Muted);
-        private TextBlock? _xboxButtons;
-        public TextBlock xboxButtons => _xboxButtons ??= Text("—", 12);
         private TextBox? log;
         public TextBox logBox => log ??= new() { IsReadOnly = true, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 190, MaxHeight = 260, FontFamily = new("Cascadia Mono"), FontSize = 11 };
         public readonly Button connectButton = new() { Content = "连接手柄", HorizontalAlignment = HorizontalAlignment.Stretch, Height = 44 };
@@ -241,7 +238,8 @@ public sealed partial class MainWindow : Window
         private TextBlock? _gameModeHelp;
         public TextBlock gameModeHelp => _gameModeHelp ??= Text("支持原生触觉的游戏，可到设置中试用增强模式。", 12, false, AppPalette.Muted);
         public Border? enhancedUsageNotice;
-        public HyperlinkButton? motionEntry;
+        public StackPanel? enhancedActions;
+        public HyperlinkButton? motionEntry, audioRefreshEntry;
     }
     private sealed record CachedPage(StackPanel Content, LiveControls Live, string Title, string Subtitle);
     private void WireLiveControls()
@@ -268,6 +266,7 @@ public sealed partial class MainWindow : Window
     }
     private void BuildPage()
     {
+        if (selectedPage != "mapping") rearEditor?.Cancel();
         pageFailed = false;
         if (pageError is not null) { pageHost.Children.Remove(pageError); pageError = null; }
         if (cachedPages.TryGetValue(selectedPage, out var cached)) {
@@ -355,6 +354,7 @@ public sealed partial class MainWindow : Window
 
     private void UpdateRefreshRate()
     {
+        if (exiting || pageFailed || !IsVisibleForUpdates) rearEditor?.Cancel();
         if (exiting || pageFailed || !IsVisibleForUpdates || !cachedPages.ContainsKey(selectedPage)) { timer.Stop(); return; }
         bool fast = selectedPage is "test" or "overview" && controller.Info.HasLink;
         var interval = TimeSpan.FromMilliseconds(fast ? 33 : selectedPage == "mapping" && controller.Info.HasLink ? 100 : 300);
@@ -388,11 +388,11 @@ public sealed partial class MainWindow : Window
         if (selectedPage == "setup") { connectionGuide?.Update(); return; }
         if (selectedPage == "settings") { RefreshAddressEditor(); UpdateEnhancementUi(); UpdateMotionOptions(); return; }
         live.mappingExample.Text = MappingExample();
-        if (selectedPage == "mapping") return;
+        if (selectedPage == "mapping") { rearEditor?.Refresh(); return; }
         connectButton.Content = info.ActionText;
         connectButton.IsEnabled = info.CanStop || info.CanStart && !ComponentsBusy;
         if (selectedPage == "overview") UpdateOverview(state);
-        else statusText.Text = info.Phase == ConnectionPhase.Idle ? "连接手柄后，按键或拨动摇杆开始检测。" : info.Message;
+        else UpdateTestStatus(state);
     }
 
     private void UpdateLiveInput()
@@ -402,12 +402,11 @@ public sealed partial class MainWindow : Window
         switch (selectedPage) {
             case "settings": UpdateEnhancementUi(); UpdateMotionOptions(); return;
             case "setup": connectionGuide?.Update(); return;
-            case "mapping": UpdateDeadzonePreview(input); return;
+            case "mapping": rearEditor?.ShowPress(input); UpdateDeadzonePreview(input); return;
         }
         if (controller.Info.CanStart) connectButton.IsEnabled = !ComponentsBusy;
-        controllerView.Update(input);
-        if (selectedPage == "overview") UpdateBattery(input);
-        else { UpdateRumbleStatus(); UpdateMotionTest(); UpdateTestInput(input); }
+        if (selectedPage == "overview") { controllerView.Update(input); UpdateBattery(input); }
+        else UpdateTestInput(input);
     }
 
     private void ChangeLayout(ButtonLayout layout)
@@ -434,9 +433,30 @@ public sealed partial class MainWindow : Window
     private void SelectPage(string tag) => navigation.SelectedItem = navigation.MenuItems.Concat(navigation.FooterMenuItems)
         .OfType<NavigationViewItem>().First(x => Equals(x.Tag, tag));
     private void LogWritten(string line) => DispatcherQueue.TryEnqueue(() => { logLines.Enqueue(line); while (logLines.Count > 80) logLines.Dequeue(); if (selectedPage == "settings") logBox.Text = string.Join(Environment.NewLine, logLines); });
-    private async Task ShowInfoAsync(string heading, string description) => await new ContentDialog { Title = heading,
+    private readonly SemaphoreSlim dialogLock = new(1, 1);
+    private ContentDialog? activeDialog;
+
+    private async Task<ContentDialogResult> ShowDialogAsync(ContentDialog dialog)
+    {
+        // Tray actions may report errors while a confirmation is already open.
+        await dialogLock.WaitAsync();
+        try {
+            if (exiting || Content is not FrameworkElement { XamlRoot: { } root }) return ContentDialogResult.None;
+            dialog.XamlRoot = root;
+            activeDialog = dialog;
+            return await dialog.ShowAsync();
+        } catch (Exception error) {
+            if (!exiting) AppLog.Write("warn", "无法显示对话框：" + error.Message);
+            return ContentDialogResult.None;
+        } finally {
+            activeDialog = null;
+            dialogLock.Release();
+        }
+    }
+
+    private Task ShowInfoAsync(string heading, string description) => ShowDialogAsync(new ContentDialog { Title = heading,
         Content = description.Contains("SYNC", StringComparison.OrdinalIgnoreCase) ? (object)SyncHint.ForText(Text(description)) : description,
-        CloseButtonText = "知道了", XamlRoot = ((FrameworkElement)Content).XamlRoot }.ShowAsync();
+        CloseButtonText = "知道了" });
     private async Task ExitAsync()
     {
         if (exiting) return;
@@ -446,7 +466,8 @@ public sealed partial class MainWindow : Window
         }
         if (saveTimer.IsEnabled) SaveSettings();
         exiting = true;
-        try { enhancement.Cancel(); await controller.StopAsync(); await enhancement.DisposeAsync(); timer.Stop(); tray?.Dispose(); exitAllowed = true; Close(); }
+        rearEditor?.Cancel();
+        try { activeDialog?.Hide(); enhancement.Cancel(); await controller.StopAsync(); await enhancement.DisposeAsync(); timer.Stop(); tray?.Dispose(); exitAllowed = true; Close(); }
         catch (Exception error) {
             exiting = exitAllowed = false;
             NativeMethods.ShowExisting(WinRT.Interop.WindowNative.GetWindowHandle(this)); Activate();

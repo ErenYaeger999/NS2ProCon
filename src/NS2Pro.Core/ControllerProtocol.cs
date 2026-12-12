@@ -70,14 +70,45 @@ public static class ControllerProtocol
         return new(x * gain, y * gain);
     }
 
-    public static ControllerInput Decode(ReadOnlySpan<byte> data, StickCalibration leftCalibration,
-        StickCalibration rightCalibration, ButtonLayout layout, double deadzone = .06)
+    // Report 0x09 bit order, right byte first. Capture and synthesis use the same
+    // physical keys regardless of which ABXY layout the game currently receives.
+    private static readonly RearButtonTarget[] PhysicalButtons = [
+        RearButtonTarget.B, RearButtonTarget.A, RearButtonTarget.Y, RearButtonTarget.X,
+        RearButtonTarget.R, RearButtonTarget.ZR, RearButtonTarget.Plus, RearButtonTarget.RS,
+        RearButtonTarget.Down, RearButtonTarget.Right, RearButtonTarget.Left, RearButtonTarget.Up,
+        RearButtonTarget.L, RearButtonTarget.ZL, RearButtonTarget.Minus, RearButtonTarget.LS];
+
+    private static int ButtonMask(RearButtonTarget target)
     {
-        if (data.Length < 11) throw new ArgumentException("Pro 输入报告不完整");
-        byte right = data[2], left = data[3], extra = data[4];
+        int index = Array.IndexOf(PhysicalButtons, target);
+        return index < 0 ? 0 : 1 << index;
+    }
+
+    public static RearButtonTarget SingleButton(ControllerInput input)
+    {
+        if ((input.ExtraButtons & 0x1f) != 0) return RearButtonTarget.None;
+        int buttons = input.RightButtons | input.LeftButtons << 8;
+        for (int bit = 0; bit < PhysicalButtons.Length; bit++)
+            if (buttons == 1 << bit) return PhysicalButtons[bit];
+        return RearButtonTarget.None;
+    }
+
+    public static XboxReport PreviewButton(RearButtonTarget target, ButtonLayout layout) =>
+        MapButtons(0, 0, ButtonMask(target), layout);
+
+    private static XboxReport MapButtons(int right, int left, int mapped, ButtonLayout layout)
+    {
+        right |= mapped & 0xff;
+        int mappedLeft = mapped >> 8;
+        left |= mappedLeft;
+        // Neutralize only opposite directions on an axis driven by a rear button.
+        const int vertical = 0x09, horizontal = 0x06;
+        if ((mappedLeft & vertical) != 0 && (left & vertical) == vertical) left &= ~vertical;
+        if ((mappedLeft & horizontal) != 0 && (left & horizontal) == horizontal) left &= ~horizontal;
+
         ushort buttons = 0;
         // Report 0x09: B/A/Y/X = bits 0/1/2/3. XInput: A/B/X/Y = 12/13/14/15.
-        ushort[] face = layout == ButtonLayout.Labels ?
+        ReadOnlySpan<ushort> face = layout == ButtonLayout.Labels ?
             [0x2000, 0x1000, 0x8000, 0x4000] : [0x1000, 0x2000, 0x4000, 0x8000];
         for (int i = 0; i < 4; i++) if ((right & (1 << i)) != 0) buttons |= face[i];
         if ((right & 0x10) != 0) buttons |= 0x0200;
@@ -90,14 +121,25 @@ public static class ControllerProtocol
         if ((left & 0x10) != 0) buttons |= 0x0100;
         if ((left & 0x40) != 0) buttons |= 0x0020;
         if ((left & 0x80) != 0) buttons |= 0x0040;
+        return new XboxReport {
+            Buttons = buttons, LeftTrigger = (byte)((left & 0x20) != 0 ? 255 : 0),
+            RightTrigger = (byte)((right & 0x20) != 0 ? 255 : 0)
+        };
+    }
+
+    public static ControllerInput Decode(ReadOnlySpan<byte> data, StickCalibration leftCalibration,
+        StickCalibration rightCalibration, ButtonLayout layout, double deadzone = .06, RearButtonMapping rear = default)
+    {
+        if (data.Length < 11) throw new ArgumentException("Pro 输入报告不完整");
+        byte right = data[2], left = data[3], extra = data[4];
+        int mapped = 0;
+        if ((extra & 0x08) != 0) mapped |= ButtonMask(rear.GL);
+        if ((extra & 0x04) != 0) mapped |= ButtonMask(rear.GR);
+        var report = MapButtons(right, left, mapped, layout);
         var ls = Normalize(UnpackStick(data[5..]), leftCalibration, deadzone);
         var rs = Normalize(UnpackStick(data[8..]), rightCalibration, deadzone);
-        var report = new XboxReport {
-            Buttons = buttons, LeftTrigger = (byte)((left & 0x20) != 0 ? 255 : 0),
-            RightTrigger = (byte)((right & 0x20) != 0 ? 255 : 0),
-            LeftX = (short)Math.Round(ls.X * 32767), LeftY = (short)Math.Round(ls.Y * 32767),
-            RightX = (short)Math.Round(rs.X * 32767), RightY = (short)Math.Round(rs.Y * 32767)
-        };
+        report.LeftX = (short)Math.Round(ls.X * 32767); report.LeftY = (short)Math.Round(ls.Y * 32767);
+        report.RightX = (short)Math.Round(rs.X * 32767); report.RightY = (short)Math.Round(rs.Y * 32767);
         return new(report, ls, rs,
             Normalize(UnpackStick(data[5..]), leftCalibration, 0), Normalize(UnpackStick(data[8..]), rightCalibration, 0),
             // Pro report Power Info: bit 0 = external power, bit 1 = charging, bits 2–5 = level.
@@ -115,7 +157,7 @@ public static class ControllerProtocol
     }
 
     public static ControllerInput DecodeCommon(ReadOnlySpan<byte> data, StickCalibration leftCalibration,
-        StickCalibration rightCalibration, ButtonLayout layout, double deadzone, byte powerInfo)
+        StickCalibration rightCalibration, ButtonLayout layout, double deadzone, byte powerInfo, RearButtonMapping rear = default)
     {
         if (data.Length < 16) throw new ArgumentException("公共输入报告不完整");
         // BLE 0x05 buttons/sticks -> the same logical state used by our 0x09 decoder.
@@ -127,7 +169,7 @@ public static class ControllerProtocol
             (12,4,1),(13,4,2),(24,4,4),(25,4,8),(14,4,16) })
             if ((buttons & (1u << source)) != 0) pro[target] |= bit;
         data.Slice(10, 6).CopyTo(pro[5..]);
-        return Decode(pro, leftCalibration, rightCalibration, layout, deadzone);
+        return Decode(pro, leftCalibration, rightCalibration, layout, deadzone, rear);
     }
 
     public static bool IsPressed(string name, ControllerInput? state)

@@ -20,6 +20,7 @@ public sealed class ViiperGamepad : IGameOutput
     private readonly Task reader, writer;
     private readonly DualSenseInputBuffer inputs = new();
     private readonly SemaphoreSlim wake = new(0, 1);
+    private readonly int refreshMilliseconds;
     private TaskCompletionSource? shutdown;
     private long rumbleCommands, rumbleStops, nativeBlocks, nativeActiveBlocks;
     private volatile Exception? failure;
@@ -32,9 +33,10 @@ public sealed class ViiperGamepad : IGameOutput
         get { lock (gate) return $"本次增强反馈：普通指令 {Interlocked.Read(ref rumbleCommands)} 次 · 停止 {Interlocked.Read(ref rumbleStops)} 次 · 原生采样 {Interlocked.Read(ref nativeBlocks)} 块 · 非零 {Interlocked.Read(ref nativeActiveBlocks)} 块 · 过期或超限的按键变化 {inputs.Discarded} 次"; }
     }
 
-    internal ViiperGamepad(int port, int bus, TcpClient connection, Stream channel)
+    internal ViiperGamepad(int port, int bus, TcpClient connection, Stream channel, int refreshMilliseconds = 8)
     {
         this.port = port; this.bus = bus; this.connection = connection; this.channel = channel;
+        this.refreshMilliseconds = refreshMilliseconds;
         reader = Task.Run(ReadAsync); writer = Task.Run(WriteAsync);
     }
 
@@ -46,7 +48,7 @@ public sealed class ViiperGamepad : IGameOutput
         return "VIIPER " + (result.RootElement.TryGetProperty("version", out var version) ? version.GetString() : "版本未知");
     }
 
-    public static async Task<ViiperGamepad> CreateAsync(int port, CancellationToken token)
+    public static async Task<ViiperGamepad> CreateAsync(int port, CancellationToken token, Action? onAttached = null)
     {
         await ProbeAsync(port, token);
         int bus = 0;
@@ -56,6 +58,8 @@ public sealed class ViiperGamepad : IGameOutput
             using (var created = await CommandAsync(port, "bus/create", token)) bus = created.RootElement.GetProperty("busId").GetInt32();
             if (bus <= 0) throw new IOException("触觉后端返回无效的设备总线");
             using var device = await CommandAsync(port, $"bus/{bus}/add {{\"type\":\"{DualSenseWire.DeviceType}\"}}", token);
+            // Windows can select the new audio endpoint while the stream handshake is in flight.
+            onAttached?.Invoke();
             string? id = device.RootElement.GetProperty("devId").GetString();
             if (string.IsNullOrEmpty(id) || !id.All(char.IsAsciiDigit)) throw new IOException("触觉后端返回无效的设备编号");
             stream = new TcpClient { NoDelay = true };
@@ -72,18 +76,25 @@ public sealed class ViiperGamepad : IGameOutput
         }
     }
 
-    public void Update(XboxReport report, long receivedAt = 0)
+    public void Update(XboxReport report, long receivedAt = 0) => UpdateFrame(report, null, receivedAt);
+
+    public void UpdateFrame(XboxReport report, MotionState? sample, long receivedAt)
     {
         if (failure is not null) throw new IOException("实验性触觉后端已断开，请断开后重试或切回 Xbox 兼容模式", failure);
         lock (gate) {
             if (disposed != 0) return;
-            if (inputs.Update(report, receivedAt, Stopwatch.GetTimestamp())) WakeWriter();
+            long now = Stopwatch.GetTimestamp();
+            bool changed = inputs.Update(report, receivedAt, now);
+            if (sample is not null) changed |= inputs.UpdateMotion(sample, now);
+            if (changed) WakeWriter();
         }
     }
 
     public void UpdateMotion(MotionState? state)
     {
-        lock (gate) { if (disposed == 0) inputs.Motion = state; }
+        lock (gate) {
+            if (disposed == 0 && inputs.UpdateMotion(state, Stopwatch.GetTimestamp())) WakeWriter();
+        }
     }
 
     public void Reset()
@@ -119,9 +130,9 @@ public sealed class ViiperGamepad : IGameOutput
                 if (stopping is not null) { stopping.TrySetResult(); return; }
                 if (frame.Generation != forwardedGeneration && frame.ReceivedAt > 0) InputForwarded?.Invoke(frame.ReceivedAt);
                 forwardedGeneration = frame.Generation;
-                // One refresh per buffered transition gives the backend time to sample
-                // the press before release. A new edge or reset wakes the writer early.
-                await wake.WaitAsync(8, cancellation.Token);
+                // Changed input wakes immediately. The timer drains buffered taps,
+                // refreshes unchanged controls and expires motion during a gap.
+                await wake.WaitAsync(refreshMilliseconds, cancellation.Token);
             }
         } catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
         catch (Exception error) { Fail(error); }
@@ -241,7 +252,7 @@ internal sealed class DualSenseInputBuffer
     private readonly Queue<(Frame State, long QueuedAt)> pending = new(Capacity);
     private Frame latest;
     private bool resetPending;
-    internal MotionState? Motion { get; set; }
+    private MotionState? motion;
     internal bool HasPending => resetPending || pending.Count != 0;
     internal long Discarded { get; private set; }
     internal bool Update(XboxReport report, long receivedAt, long now)
@@ -249,15 +260,31 @@ internal sealed class DualSenseInputBuffer
         var previous = latest.Report;
         latest = new(report, null, receivedAt, latest.Generation + 1);
         if (previous.Buttons == report.Buttons && previous.LeftTrigger == report.LeftTrigger &&
-            previous.RightTrigger == report.RightTrigger) return false;
+            previous.RightTrigger == report.RightTrigger) {
+            // A queued edge already carries the newest axes. Do not accelerate
+            // playback of buffered taps with a stream of analog updates.
+            return !HasPending && (previous.LeftX != report.LeftX || previous.LeftY != report.LeftY ||
+                previous.RightX != report.RightX || previous.RightY != report.RightY);
+        }
         if (pending.Count == Capacity) { pending.Dequeue(); Discarded++; }
         pending.Enqueue((latest, now));
         return true;
     }
 
+    internal bool UpdateMotion(MotionState? state, long now)
+    {
+        var previous = motion;
+        motion = state;
+        if (HasPending) return false;
+        // Refresh age even when the sensor values are identical. A new sample
+        // after expiry needs a wake to resume a previously zeroed angular rate.
+        return previous?.Gyroscope != state?.Gyroscope || previous?.Acceleration != state?.Acceleration ||
+            MotionProtocol.IsFresh(previous, now) != MotionProtocol.IsFresh(state, now);
+    }
+
     internal void Reset()
     {
-        pending.Clear(); Motion = null;
+        pending.Clear(); motion = null;
         latest = new(default, null, 0, latest.Generation + 1);
         resetPending = true;
     }
@@ -273,9 +300,9 @@ internal sealed class DualSenseInputBuffer
         report.Buttons = frame.Report.Buttons;
         report.LeftTrigger = frame.Report.LeftTrigger;
         report.RightTrigger = frame.Report.RightTrigger;
-        var motion = Motion;
-        if (motion is not null && !MotionProtocol.IsFresh(motion, now))
-            motion = motion with { Gyroscope = default };
-        return frame with { Report = report, Motion = motion };
+        var sample = motion;
+        if (sample is not null && !MotionProtocol.IsFresh(sample, now))
+            sample = sample with { Gyroscope = default };
+        return frame with { Report = report, Motion = sample };
     }
 }

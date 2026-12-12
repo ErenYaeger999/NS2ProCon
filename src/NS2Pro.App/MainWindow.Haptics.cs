@@ -230,8 +230,8 @@ public sealed partial class MainWindow
         lastEnhancementStatus = null; UpdateEnhancementUi(); UpdateOverviewModeHint();
         try { await enhancement.StopOwnedAsync(); }
         finally { changingBackendSettings = false; lastEnhancementStatus = null; UpdateEnhancementUi(); }
-        // Switching ownership or editing the port never grants permission to install.
-        if (WantsEnhanced && checkAfterChange) await PrepareEnhancementAsync(recheck: true);
+        // Changing backend settings does not request installation or a virtual-device probe.
+        if (WantsEnhanced && checkAfterChange) await PrepareEnhancementAsync();
     }
 
     private async Task<bool> PrepareEnhancementAsync(bool install = false, bool recheck = false)
@@ -269,7 +269,11 @@ public sealed partial class MainWindow
                 view.Connected ? "等待六轴输入，可打开体感测试查看原因。" : "已启用六轴选项，需游戏或 Steam 支持。" : "原生触觉需游戏支持，六轴选项已关闭。") :
             !settings.RumbleEnabled || settings.RumbleStrength == 0 ? "支持 XInput，游戏震动已关闭。" : "支持 XInput 和普通游戏震动。";
         if (overview.Live.enhancedUsageNotice is { } notice) notice.Visibility = enhanced && !failed ? Visibility.Visible : Visibility.Collapsed;
-        if (overview.Live.motionEntry is { } entry) entry.Visibility = enhanced && !failed && settings.DualSenseMotionEnabled ? Visibility.Visible : Visibility.Collapsed;
+        bool showMotion = enhanced && !failed && settings.DualSenseMotionEnabled;
+        bool showAudio = view.Connected && view.Info.Output == GameOutputMode.DualSenseExperimental;
+        overview.Live.motionEntry!.Visibility = showMotion ? Visibility.Visible : Visibility.Collapsed;
+        overview.Live.audioRefreshEntry!.Visibility = showAudio ? Visibility.Visible : Visibility.Collapsed;
+        overview.Live.enhancedActions!.Visibility = showMotion || showAudio ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void UpdateEnhancementUi()
@@ -306,7 +310,7 @@ public sealed partial class MainWindow
         enhancementGuide!.Text = changingBackendSettings ? "正在切换设置，请稍候。" :
             state.Phase == EnhancementPhase.Downloading ? "正在下载并校验缺少的组件，已安装的组件会保留。" :
             state.Phase == EnhancementPhase.InstallingDriver ? "请按 Windows 提示完成驱动安装；应用不会自动重启电脑。" :
-            state.Busy ? "正在检测并验证虚拟手柄与触觉音频通道，请稍候。" :
+            state.Busy ? "正在检测增强组件，请稍候。" :
             state.Ready ? "连接后再启动游戏；部分游戏需关闭该游戏的 Steam Input。" :
             !settings.ManageHapticBackend ? "可由原软件启动后点「重新检测」，或改用本应用自动管理并检测。切换管理方式不会安装组件。" :
             state.Phase == EnhancementPhase.RestartRequired ? "安装已完成，无需重复安装。保存工作并重启电脑，然后点「重新检测」。" :

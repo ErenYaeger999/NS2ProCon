@@ -38,7 +38,7 @@ public sealed partial class MainWindow
         actions.Children.Add(statusText);
         actions.Children.Add(live.connectionHint);
         var test = new Button { Content = "手柄测试", Height = 40, Style = (Style)Application.Current.Resources["AccentButtonStyle"] };
-        test.Click += (_, _) => SelectPage("test");
+        test.Click += (_, _) => OpenTest();
         live.openTest = test;
         var modeRepair = new Button { Content = "检查增强模式", Height = 40 };
         modeRepair.Click += (_, _) => OpenEnhancementSettings();
@@ -99,10 +99,22 @@ public sealed partial class MainWindow
         var mode = new StackPanel { Spacing = 5, Children = { live.outputStatus, live.gameModeHelp } };
         live.motionEntry = new HyperlinkButton { Content = "体感测试与校准", Padding = new(0) };
         live.motionEntry.Click += (_, _) => OpenMotionTest();
+        live.audioRefreshEntry = new HyperlinkButton { Content = "重新切换声音输出", Padding = new(0) };
+        live.audioRefreshEntry.Click += async (_, _) => await RefreshAudioOutputAsync();
+        var shortcuts = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 16, Visibility = Visibility.Collapsed,
+            Children = { live.motionEntry, live.audioRefreshEntry } };
+        shortcuts.SizeChanged += (_, args) => {
+            bool narrow = args.NewSize.Width < 340;
+            shortcuts.Orientation = narrow ? Orientation.Vertical : Orientation.Horizontal;
+            shortcuts.Spacing = narrow ? 4 : 16;
+        };
+        live.enhancedActions = shortcuts;
         live.enhancedUsageNotice = EnhancedUsageNotice(compact: true);
+        highRateView = new(this, ControllerService.HighRateSupported);
         page.Children.Add(Card(new StackPanel { Spacing = 10, Children = {
-            ConnectionRow(mode, modeSettings), live.motionEntry, live.enhancedUsageNotice,
-            new Border { Height = 1, Background = Brush("EEEEEE") }, MappingPreview()
+            ConnectionRow(mode, modeSettings), shortcuts, live.enhancedUsageNotice,
+            new Border { Height = 1, Background = Brush("EEEEEE") }, MappingPreview(),
+            new Border { Height = 1, Background = Brush("EEEEEE") }, highRateView.View
         } }, 16));
         var replace = new HyperlinkButton { Content = "更换手柄", Padding = new(4, 0, 4, 0) };
         replace.Click += async (_, _) => await ReplaceControllerAsync();
@@ -111,6 +123,44 @@ public sealed partial class MainWindow
         help.Click += (_, _) => SelectPage("setup");
         page.Children.Add(ConnectionRow(Text("保留原有 NS2 配对，无需在 Windows 中手动配对。", 12, false, AppPalette.Muted),
             new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { replace, help } }));
+    }
+
+    private bool refreshingAudio;
+    private async Task RefreshAudioOutputAsync()
+    {
+        if (exiting || refreshingAudio) return;
+        refreshingAudio = true;
+        try {
+            bool restored = false;
+            try {
+                // The tray can disconnect and reconnect while the confirmation is open.
+                if (controller.GetAudioRefresh() is { } refresh) {
+                    var confirmation = await ShowDialogAsync(new ContentDialog {
+                        Title = "重新切换声音输出？",
+                        Content = "确认后，Windows 默认播放设备会短暂切到本次连接的虚拟手柄，再切回当前的扬声器或耳机。电脑声音会短暂中断，音量和麦克风设置不会改变。",
+                        PrimaryButtonText = "确认切换", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close
+                    });
+                    if (exiting || confirmation != ContentDialogResult.Primary) return;
+                    restored = await refresh();
+                }
+            } catch (Exception error) {
+                if (!exiting) AppLog.Write("warn", "重新切换声音输出未完成：" + error.Message);
+            }
+            if (exiting) return;
+            if (restored) {
+                await ShowInfoAsync("已切回原来的默认播放设备", "请播放一段声音，确认能否听到。");
+                return;
+            }
+            var result = await ShowDialogAsync(new ContentDialog {
+                Title = "未能完成声音切换",
+                Content = "手柄连接或可用的播放设备可能已变化。请在 Windows 设置的「系统 → 声音」中选择扬声器或耳机。",
+                PrimaryButtonText = "打开声音设置", CloseButtonText = "关闭", DefaultButton = ContentDialogButton.Close
+            });
+            if (exiting || result != ContentDialogResult.Primary) return;
+            try { if (await Windows.System.Launcher.LaunchUriAsync(new Uri("ms-settings:sound"))) return; }
+            catch (Exception error) { if (!exiting) AppLog.Write("warn", "无法打开声音设置：" + error.Message); }
+            if (!exiting) await ShowInfoAsync("无法打开声音设置", "请按 Win + I 打开「系统 → 声音」，选择扬声器或耳机。");
+        } finally { refreshingAudio = false; }
     }
 
     private void UpdateOverview(ConnectionPresentation state)
@@ -147,6 +197,7 @@ public sealed partial class MainWindow
         addressText.Text = connected ? "蓝牙 LE" + suffix + (showTip ? " · 灯闪属正常现象" : "") :
             idle ? info.Message : "";
         live.deviceLine!.Visibility = addressText.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        highRateView?.Refresh(info, controller.HighRateStatus);
         UpdateOverviewModeHint();
     }
 

@@ -35,8 +35,28 @@ public sealed partial class ControllerService(AppSettings settings, EnhancementS
     public bool HasBatteryReading => !batteryUnavailable;
     public InputStreamSnapshot? InputStream => inputSession?.Snapshot;
     public ControllerInput? RecentPress => inputPump?.RecentPress;
+    internal RearButtonCapture? BeginRearButtonCapture()
+    {
+        var pump = inputPump;
+        if (pump is null || systemSuspended || info.Phase != ConnectionPhase.Connected) return null;
+        var capture = pump.BeginRearButtonCapture();
+        if (pump == inputPump && !systemSuspended && info.Phase == ConnectionPhase.Connected) return capture;
+        capture?.Dispose();
+        return null;
+    }
     public string? AudioWarning => audioGuardUnavailable ?
         "音频自动保持暂不可用，请在 Windows 声音设置确认扬声器和麦克风。" : audioGuard?.Warning;
+    internal Func<Task<bool>>? GetAudioRefresh()
+    {
+        var guard = audioGuard;
+        var session = inputSession;
+        bool Available() => info.Phase == ConnectionPhase.Connected && !systemSuspended &&
+            guard is { CanRefresh: true } && guard == audioGuard && session is { IsOpen: true } && session == inputSession;
+        if (!Available()) return null;
+        var token = session!.Token;
+        // The confirmation dialog may outlive this particular physical connection.
+        return () => Available() ? guard!.RefreshOutputAsync(token) : Task.FromResult(false);
+    }
     public MotionStatus? Motion => motion?.Status;
     public bool CalibrateMotion()
     {
@@ -103,6 +123,7 @@ public sealed partial class ControllerService(AppSettings settings, EnhancementS
             if (running is { IsCompleted: false }) return;
             cancellation?.Dispose();
             cancellation = new();
+            highRateInterrupted = false;
             activeOutputMode = settings.RequestedOutput;
             performance.Reset();
             Publish(ConnectionPhase.Preparing, "正在准备连接…");
@@ -283,6 +304,7 @@ public sealed partial class ControllerService(AppSettings settings, EnhancementS
             if (physical.Failure is { } failure) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
         } finally {
             physical.End("连接已结束");
+            connectionPreference = null;
             previousGattWork = connection.WhenSettled;
             audioGuard = null; audioGuardUnavailable = false;
             try { device.ConnectionStatusChanged -= StatusChanged; } catch (Exception) { }

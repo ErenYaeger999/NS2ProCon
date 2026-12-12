@@ -18,6 +18,10 @@ internal static partial class Program
             var instanceType = assembly.GetType("NS2Pro.App.Services.SingleInstance")!;
             using var instance = (IDisposable)Activator.CreateInstance(instanceType, ["Local\\NS2Pro.DependencySmoke." + Guid.NewGuid()])!;
             WinRT.ComWrappersSupport.InitializeComWrappers();
+            if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000)) {
+                ExperimentalBleChecks.Run();
+                Passed.Add("Offline 7.5 ms BLE parameter projection and lifetime");
+            }
             Application.Start(_ => {
                 SynchronizationContext.SetSynchronizationContext(new DispatcherQueueSynchronizationContext(DispatcherQueue.GetForCurrentThread()));
                 var appType = assembly.GetType("NS2Pro.App.App")!;
@@ -165,7 +169,7 @@ internal static partial class Program
                         previewController.GetType().GetField("info", Private)!.SetValue(previewController,
                             new NS2Pro.App.Services.ConnectionInfo(NS2Pro.App.Services.ConnectionPhase.Connected, "体感界面隔离检查") { Output = NS2Pro.App.Services.GameOutputMode.DualSenseExperimental });
                         layoutSettings.PreferNativeHaptics = true;
-                        window.GetType().GetMethod("SelectPage", Private)!.Invoke(window, ["test"]);
+                        window.GetType().GetMethod("OpenMotionTest", Private)!.Invoke(window, null);
                         motionRefresh.Invoke(window, null); window.Content.UpdateLayout();
                         if (!motionButton.IsEnabled || motionCard.Visibility != Visibility.Visible || !motionCopy.Text.Contains("六轴已就绪"))
                             throw new Exception("Fresh six-axis input did not enable its real calibration action");
@@ -173,6 +177,7 @@ internal static partial class Program
                         if (motionFirstUse.Visibility != Visibility.Visible || !firstUseCopy.Contains("静置") || !firstUseCopy.Contains("Steam") || !firstUseCopy.Contains("启用键"))
                             throw new Exception("First-use guidance omits calibration or the game's own aiming setup");
                         var motionTestCard = (Microsoft.UI.Xaml.Controls.Border)((Microsoft.UI.Xaml.Controls.StackPanel)((Microsoft.UI.Xaml.Controls.Grid)motionButton.Parent).Parent).Parent;
+                        if (motionTestCard.Visibility != Visibility.Visible || motionTestCard.ActualHeight <= 0) throw new Exception("Motion shortcut did not open the six-axis section");
                         if (Environment.GetCommandLineArgs().Contains("--capture-motion")) await Capture(motionTestCard, "motion-test-wide.png");
                         motionTestCard.Width = 340; window.Content.UpdateLayout(); await Task.Delay(100); window.Content.UpdateLayout();
                         if (Environment.GetCommandLineArgs().Contains("--capture-motion")) await Capture(motionTestCard, "motion-test-narrow.png");
@@ -246,6 +251,45 @@ internal static partial class Program
                         if (overviewNotice.Visibility != Visibility.Visible || !overviewCopy.Contains("PS 图标") || !overviewCopy.Contains("启用实验增强后") || overviewCopy.Contains("声音") || overviewCopy.Contains("麦克风"))
                             throw new Exception("Active enhanced output lacks its overview reminder");
                         if (Environment.GetCommandLineArgs().Contains("--capture-enhancement")) await Capture((FrameworkElement)window.Content, "enhancement-overview.png");
+                        var audioEntry = Field<Microsoft.UI.Xaml.Controls.HyperlinkButton>(overviewLive, "audioRefreshEntry");
+                        var motionEntry = Field<Microsoft.UI.Xaml.Controls.HyperlinkButton>(overviewLive, "motionEntry");
+                        var shortcuts = Field<Microsoft.UI.Xaml.Controls.StackPanel>(overviewLive, "enhancedActions");
+                        if (audioEntry.Visibility != Visibility.Collapsed) throw new Exception("Audio switching is offered before connecting");
+                        bool savedMotion = previewSettings.DualSenseMotionEnabled;
+                        previewSettings.DualSenseMotionEnabled = true;
+                        var enhancedInfo = new NS2Pro.App.Services.ConnectionInfo(NS2Pro.App.Services.ConnectionPhase.Connected, "已连接") {
+                            Output = NS2Pro.App.Services.GameOutputMode.DualSenseExperimental };
+                        infoField.SetValue(previewController, enhancedInfo);
+                        refreshOverview.Invoke(window, null); window.Content.UpdateLayout();
+                        if (shortcuts.Visibility != Visibility.Visible || audioEntry.Visibility != Visibility.Visible || motionEntry.Visibility != Visibility.Visible ||
+                            !Equals(audioEntry.Content, "重新切换声音输出") || shortcuts.Orientation != Microsoft.UI.Xaml.Controls.Orientation.Horizontal)
+                            throw new Exception("Connected enhanced output lacks adjacent motion and audio actions");
+                        if (Environment.GetCommandLineArgs().Contains("--capture-enhancement")) {
+                            window.GetType().GetMethod("UpdateStatus", Private)!.Invoke(window, [enhancedInfo]);
+                            window.Content.UpdateLayout(); await Task.Delay(120);
+                            await Capture((FrameworkElement)window.Content, "enhancement-audio.png");
+                        }
+                        shortcuts.Width = 270; window.Content.UpdateLayout(); await Task.Delay(100); window.Content.UpdateLayout();
+                        if (shortcuts.Orientation != Microsoft.UI.Xaml.Controls.Orientation.Vertical || audioEntry.ActualWidth > shortcuts.ActualWidth ||
+                            motionEntry.ActualWidth > shortcuts.ActualWidth || audioEntry.ActualHeight <= 0)
+                            throw new Exception("Narrow enhanced shortcuts clip or overlap");
+                        shortcuts.Width = double.NaN;
+                        previewSettings.DualSenseMotionEnabled = false;
+                        refreshOverview.Invoke(window, null);
+                        if (motionEntry.Visibility != Visibility.Collapsed || audioEntry.Visibility != Visibility.Visible || shortcuts.Visibility != Visibility.Visible)
+                            throw new Exception("Turning off motion removes audio recovery");
+                        infoField.SetValue(previewController, enhancedInfo with { Phase = NS2Pro.App.Services.ConnectionPhase.WaitingForInput });
+                        refreshOverview.Invoke(window, null);
+                        if (audioEntry.Visibility != Visibility.Collapsed || shortcuts.Visibility != Visibility.Collapsed)
+                            throw new Exception("Paused input leaves audio recovery or an empty action row");
+                        previewSettings.DualSenseMotionEnabled = savedMotion;
+                        infoField.SetValue(previewController, enhancedInfo with { Output = NS2Pro.App.Services.GameOutputMode.Xbox });
+                        refreshOverview.Invoke(window, null);
+                        if (audioEntry.Visibility != Visibility.Collapsed || shortcuts.Visibility != Visibility.Collapsed)
+                            throw new Exception("Xbox fallback offers audio recovery or keeps an empty row");
+                        infoField.SetValue(previewController, idleInfo);
+                        window.GetType().GetMethod("UpdateStatus", Private)!.Invoke(window, [idleInfo]);
+                        Passed.Add("Audio switching follows the connected output, survives disabled motion and shares a responsive action row");
                         previewSettings.PreferNativeHaptics = false;
                         refreshOverview.Invoke(window, null);
                         layoutSettings.PreferNativeHaptics = false;
@@ -356,6 +400,7 @@ internal static partial class Program
                         var link = (Microsoft.UI.Xaml.Controls.HyperlinkButton)notice.ActionButton;
                         if (link.NavigateUri.AbsoluteUri != NS2Pro.App.Services.UpdateService.ReleasesUrl) throw new Exception("Unexpected update destination");
                         Passed.Add("New-version notice opens with the fixed Release download link");
+                        await CheckHighRateViewAsync(window, previewController, previewSettings);
                         await CheckWindowsAsync(window, previewController, previewSettings, (NS2Pro.App.Controls.ConnectionGuideView)guide);
                         notice.IsOpen = false;
                         if (notice.Visibility != Visibility.Collapsed) throw new Exception("Dismissed update notice reserves layout space");

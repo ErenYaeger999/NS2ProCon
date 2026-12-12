@@ -52,16 +52,20 @@ internal sealed class WindowsAudioDefaults : IDisposable
         } finally { Marshal.ReleaseComObject(endpoints); }
     }
 
-    public bool Restore(AudioRestore change)
+    public bool TryChangeDefault(AudioRestore change)
     {
-        // Recheck after planning: don't overwrite a user's intervening device choice.
-        if (!string.Equals(Default(change.Slot), change.Expected, StringComparison.OrdinalIgnoreCase)) return false;
         int found = devices.GetDevice(change.Target, out var target);
         if (found < 0) return false;
-        try { if (target.GetState(out uint state) < 0 || state != 1) return false; }
+        try {
+            if (target.GetState(out uint state) < 0 || state != 1 ||
+                ((IEndpoint)target).GetDataFlow(out int flow) < 0 || flow != (int)change.Slot.Flow) return false;
+        }
         finally { Marshal.ReleaseComObject(target); }
         policy ??= (IPolicyConfig)Activator.CreateInstance(
             Type.GetTypeFromCLSID(new("870AF99C-171D-4F9E-AF0D-E63DF40C2BC9"), throwOnError: true)!)!;
+        // Keep the compare immediately before the write. Windows may have already changed
+        // both Console and Multimedia together, or the user may have selected a different device.
+        if (!string.Equals(Default(change.Slot), change.Expected, StringComparison.OrdinalIgnoreCase)) return false;
         Marshal.ThrowExceptionForHR(policy.SetDefaultEndpoint(change.Target, (int)change.Slot.Role));
         return true;
     }

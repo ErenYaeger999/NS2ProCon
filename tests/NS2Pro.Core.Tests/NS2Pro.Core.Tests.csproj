@@ -8,6 +8,8 @@
   <ItemGroup><Compile Include="..\..\src\NS2Pro.App\Services\VirtualGamepad.cs" Link="VirtualGamepad.cs" /></ItemGroup>
   <ItemGroup><Compile Include="..\..\src\NS2Pro.App\Services\IGameOutput.cs" Link="IGameOutput.cs" /></ItemGroup>
   <ItemGroup><Compile Include="..\..\src\NS2Pro.App\Services\ControllerInputPump.cs" Link="ControllerInputPump.cs" /></ItemGroup>
+  <ItemGroup><Compile Include="..\..\src\NS2Pro.App\Services\ConnectionPreference.cs" Link="ConnectionPreference.cs" /></ItemGroup>
+  <ItemGroup><Compile Include="..\..\src\NS2Pro.App\Services\RearButtonCapture.cs" Link="RearButtonCapture.cs" /></ItemGroup>
   <ItemGroup><Compile Include="..\..\src\NS2Pro.App\Services\ViiperGamepad.cs" Link="ViiperGamepad.cs" /></ItemGroup>
   <ItemGroup><Compile Include="..\..\src\NS2Pro.App\Services\BackendAccess.cs" Link="BackendAccess.cs" /></ItemGroup>
   <ItemGroup><Compile Include="..\..\src\NS2Pro.App\Services\UpdateService.cs" Link="UpdateService.cs" /></ItemGroup>

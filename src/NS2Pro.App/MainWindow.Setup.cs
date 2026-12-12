@@ -10,7 +10,7 @@ public sealed partial class MainWindow
     private void BuildSetupPage()
     {
         title.Text = "连接指南"; subtitle.Text = "检查环境后，用 SYNC 连接。无需在 Windows 中手动配对。";
-        connectionGuide = new ConnectionGuideView(controller, () => SelectPage("test"), OpenEnhancementSettings, BeginConnectionAsync, ReplaceControllerAsync);
+        connectionGuide = new ConnectionGuideView(controller, () => OpenTest(), OpenEnhancementSettings, BeginConnectionAsync, ReplaceControllerAsync);
         connectionGuide.InitialCheckCompleted += () => DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => {
             if (selectedPage != "setup") return;
             if (navigation.SelectedItem is NavigationViewItem item) item.Focus(FocusState.Programmatic);

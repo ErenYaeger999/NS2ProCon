@@ -2,13 +2,15 @@ using NS2Pro.Core;
 using System.Diagnostics;
 using Windows.Devices.Bluetooth;
 using Windows.Devices.Bluetooth.GenericAttributeProfile;
-using Windows.Foundation.Metadata;
 using Windows.Storage.Streams;
 
 namespace NS2Pro.App.Services;
 
 public sealed partial class ControllerService
 {
+    private Task<GameOutputSession> OpenEnhancedOutputAsync(CancellationToken token) =>
+        enhancement.OpenForConnectionAsync(EnhancementService.Port(settings), token);
+
     /// <summary>All state and resource lifetimes below belong to a single physical connection.</summary>
     private sealed class PhysicalConnection(ControllerService owner, AppSettings settings, InputStreamSession physical,
         BluetoothLEDevice device, ConnectionAttempt attempt, string mac, long preferenceRevision)
@@ -43,7 +45,8 @@ public sealed partial class ControllerService
             if (session is not null) session.SessionStatusChanged += SessionChanged;
             try {
                 if (session is not null) session.MaintainConnection = true;
-                using var preference = new ConnectionPreference(TryRequestThroughput(device));
+                using var preference = owner.OpenPreference(device, token);
+                owner.connectionPreference = preference;
                 Stage("读取手柄服务");
                 var discovery = await lane.RunAsync("读取手柄服务", () => device.GetGattServicesForUuidAsync(ServiceUuid, BluetoothCacheMode.Uncached), token, 20,
                     value => { foreach (var item in value.Services) item.Dispose(); });
@@ -56,7 +59,11 @@ public sealed partial class ControllerService
                 var characteristics = await lane.RunAsync("读取输入通道", () => service.GetCharacteristicsAsync(BluetoothCacheMode.Uncached), token, 15);
                 AppLog.Write("info", $"通道读取：{characteristics.Status} · 协议错误 {characteristics.ProtocolError?.ToString("X2") ?? "无"} · 数量 {characteristics.Characteristics.Count}");
                 if (characteristics.Status != GattCommunicationStatus.Success) throw new InvalidOperationException($"无法读取手柄输入通道（{characteristics.Status}）");
-                await StartOutputAsync(characteristics.Characteristics, preference);
+                try { await StartOutputAsync(characteristics.Characteristics, preference); }
+                finally {
+                    // Never reapply the same trial in an automatic reconnect loop.
+                    if (physical.TransportLost && preference.SkipHighRateOnReconnect) owner.highRateInterrupted = true;
+                }
             } finally {
                 if (session is not null) {
                     try { session.SessionStatusChanged -= SessionChanged; } catch (Exception) { }
@@ -76,14 +83,20 @@ public sealed partial class ControllerService
             Stage("读取摇杆校准");
             var calibration = await ReadCalibrationsAsync(command, response, physical, lane, token);
             Stage("创建游戏输出");
-            bool enhanced = owner.activeOutputMode == GameOutputMode.DualSenseExperimental;
-            await using var audio = enhanced ? await EnhancedAudioGuard.StartAsync(token) : null;
-            owner.audioGuard = audio;
-            owner.audioGuardUnavailable = enhanced && audio is null;
-            var factory = new GameOutputFactory(() => new VirtualGamepad(),
-                async ct => await ViiperGamepad.CreateAsync(EnhancementService.Port(settings), ct));
-            using var output = await factory.CreateAsync(owner.activeOutputMode, token);
-            if (audio is not null) await audio.WaitForProtectionAsync(token);
+            var factory = new GameOutputFactory(() => new VirtualGamepad(), owner.OpenEnhancedOutputAsync);
+            if (owner.activeOutputMode == GameOutputMode.DualSenseExperimental)
+                owner.Publish(ConnectionPhase.Connecting, "正在验证虚拟手柄与触觉音频…", mac);
+            await using var session = await factory.OpenAsync(owner.activeOutputMode, PrerequisiteService.CheckCommonDriverAsync, token);
+            token.ThrowIfCancellationRequested();
+            if (owner.activeOutputMode != session.Mode) {
+                owner.activeOutputMode = session.Mode;
+                AppLog.Write("warn", ConnectionPresentation.FallbackMessage);
+                owner.Publish(ConnectionPhase.Connecting, ConnectionPresentation.FallbackMessage, mac);
+            }
+            bool enhanced = session.Mode == GameOutputMode.DualSenseExperimental;
+            owner.audioGuard = session.Audio;
+            owner.audioGuardUnavailable = enhanced && session.Audio is null;
+            var output = session.Output;
             owner.performance.Reset();
             output.InputForwarded += owner.performance.RecordForward;
             if (enhanced && settings.DualSenseMotionEnabled) {
@@ -250,6 +263,8 @@ public sealed partial class ControllerService
                     AppLog.Write("info", $"手柄电源：{state.BatteryPercent}% · {(state.IsCharging ? "正在充电" : state.HasExternalPower ? "已接电源，未充电" : "电池供电")}");
                 }
                 var health = physical.Snapshot;
+                preference.Observe(health, owner.performance);
+                token.ThrowIfCancellationRequested();
                 if (!receiving && !stalled && health.Reports > 0) {
                     stalled = true;
                     AppLog.Write("warn", $"输入断流 · 通道 {health.Source} · 最后有效输入距今 {health.LastInputAgeSeconds:F2} 秒 · 累计 {health.Reports} 份 · 最近窗口 {owner.performance.Snapshot.Hertz:F1} Hz");
@@ -263,7 +278,7 @@ public sealed partial class ControllerService
                 if (!receiving && physical.NextAction == InputStreamAction.Recover) {
                     Stage("恢复手柄输入");
                     owner.Publish(ConnectionPhase.WaitingForInput, "输入中断，正在尝试恢复；请操作按键或摇杆…", mac, 0, total);
-                    if (preference.Release()) AppLog.Write("info", "已释放本会话的吞吐优先请求，由系统决定连接参数");
+                    if (preference.ReleaseForRecovery()) AppLog.Write("info", "已释放本会话的连接参数请求，由系统决定连接参数");
                     await RecoverAsync(pump, primary, health.Source);
                     continue;
                 }
@@ -308,26 +323,6 @@ public sealed partial class ControllerService
             if (timing.Samples > 0)
                 AppLog.Write("info", $"本机转发最近 2 秒：中位 {timing.ForwardMedianMilliseconds:F2} ms · P95 {timing.ForwardP95Milliseconds:F2} ms · {timing.Samples} 样本（不含无线及游戏延迟）");
         }
-    }
-
-    private sealed class ConnectionPreference(IDisposable? request) : IDisposable
-    {
-        private IDisposable? current = request;
-        public bool Release() {
-            var value = Interlocked.Exchange(ref current, null);
-            if (value is null) return false;
-            try { value.Dispose(); } catch (Exception) { }
-            return true;
-        }
-        public void Dispose() => Release();
-    }
-
-    private static IDisposable? TryRequestThroughput(BluetoothLEDevice device)
-    {
-        // This API was introduced in Windows 11. Windows 10 uses adapter defaults.
-        if (!ApiInformation.IsMethodPresent("Windows.Devices.Bluetooth.BluetoothLEDevice", "RequestPreferredConnectionParameters")) return null;
-        try { return device.RequestPreferredConnectionParameters(BluetoothLEPreferredConnectionParameters.ThroughputOptimized); }
-        catch (Exception error) { AppLog.Write("warn", "蓝牙适配器使用默认连接参数：" + error.Message); return null; }
     }
 
     private static async Task<StickCalibration[]> ReadCalibrationsAsync(GattCharacteristic command, GattCharacteristic response, InputStreamSession physical, GattOperationLane lane, CancellationToken token)

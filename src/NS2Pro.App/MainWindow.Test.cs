@@ -1,73 +1,162 @@
-using Microsoft.UI;
-using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
-using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
-using NS2Pro.App.Controls;
 using NS2Pro.App.Services;
 using NS2Pro.Core;
-using System.Diagnostics;
-using Windows.ApplicationModel.DataTransfer;
-using Windows.Graphics;
-using Windows.Storage.Pickers;
 
 namespace NS2Pro.App;
 
 public sealed partial class MainWindow
 {
+    private enum TestSection { Input, Rumble, Motion }
+    private TestSection activeTest;
+    private readonly Dictionary<TestSection, (RadioButton Tab, FrameworkElement Panel)> testSections = new();
+    private TestReadout? testReadout;
+
     private void BuildTestPage()
     {
-        title.Text = "手柄测试"; subtitle.Text = "查看物理输入、映射结果和游戏输出。";
-        var quick = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        var instructions = new StackPanel { Spacing = 10, Children = {
-            ConnectionRow(statusText, connectButton), quick, inputText, xboxButtons } };
-        page.Children.Add(Card(instructions, 18));
-        controllerView.Height = 300;
-        var model = Card(controllerView, 10);
-        page.Children.Add(model);
-        var trail = new CheckBox { Content = "显示摇杆轨迹", IsChecked = leftPlot.ShowTrail };
-        trail.Checked += (_, _) => leftPlot.ShowTrail = rightPlot.ShowTrail = true;
-        trail.Unchecked += (_, _) => leftPlot.ShowTrail = rightPlot.ShowTrail = false;
-        var clear = new Button { Content = "清空轨迹" };
-        clear.Click += (_, _) => { leftPlot.Clear(); rightPlot.Clear(); };
-        page.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 18, Children = { trail, clear } });
-        page.Children.Add(Text("● 原始输入    ○ 死区处理后输出", 12, false, AppPalette.Muted));
-        page.Children.Add(Columns(StickCard("左摇杆", leftPlot, leftValues, leftOutput, leftOffset), StickCard("右摇杆", rightPlot, rightValues, rightOutput, rightOffset), 1, 1));
-        page.Children.Add(Columns(TriggerCard("ZL · 左扳机", leftTrigger, live.leftTriggerState), TriggerCard("ZR · 右扳机", rightTrigger, live.rightTriggerState), 1, 1));
-        page.Children.Add(Text("中心偏移请在松开摇杆后观察；数字扳机只有按下和松开两种状态。", 12, false, AppPalette.Muted));
-
-        var rumble = (FrameworkElement)RumbleTestCard();
-        var motionCard = (FrameworkElement)MotionTestCard();
-        void Jump(string label, FrameworkElement destination)
+        title.Text = "手柄测试"; subtitle.Text = "";
+        var tabs = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 3 };
+        var segments = new Border { Background = Brush("FFFFFF"), BorderBrush = Brush(AppPalette.Border),
+            BorderThickness = new(1), CornerRadius = new(12), Padding = new(4), Child = tabs,
+            HorizontalAlignment = HorizontalAlignment.Left };
+        var action = connectButton;
+        var toolbar = ConnectionRow(segments, action);
+        action.VerticalAlignment = VerticalAlignment.Center;
+        toolbar.SizeChanged += (_, args) => {
+            bool stack = args.NewSize.Width < 384;
+            if (stack == (toolbar.RowDefinitions.Count > 0)) return;
+            toolbar.RowDefinitions.Clear();
+            if (stack) {
+                toolbar.RowDefinitions.Add(new() { Height = GridLength.Auto });
+                toolbar.RowDefinitions.Add(new() { Height = GridLength.Auto });
+            }
+            toolbar.RowSpacing = stack ? 8 : 0;
+            Grid.SetColumnSpan(segments, stack ? 2 : 1);
+            Grid.SetRow(action, stack ? 1 : 0);
+            Grid.SetColumn(action, stack ? 0 : 1);
+        };
+        page.Children.Add(toolbar);
+        page.Children.Add(statusText);
+        var panels = new Grid();
+        page.Children.Add(panels);
+        testSections.Clear();
+        void AddSection(TestSection section, string label, FrameworkElement panel)
         {
-            var link = new Button { Content = label };
-            link.Click += (_, _) => destination.StartBringIntoView(new BringIntoViewOptions { VerticalAlignmentRatio = 0 });
-            quick.Children.Add(link);
+            var tab = new RadioButton { Content = label, GroupName = "ControllerTest",
+                Style = (Style)Application.Current.Resources["LayoutPresetOptionStyle"],
+                Padding = new(15, 7, 15, 7), IsChecked = section == TestSection.Input };
+            testSections.Add(section, (tab, panel));
+            panel.Visibility = tab.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+            tabs.Children.Add(tab); panels.Children.Add(panel);
+            tab.Checked += (_, _) => {
+                activeTest = section;
+                foreach (var (key, item) in testSections)
+                    item.Panel.Visibility = key == section ? Visibility.Visible : Visibility.Collapsed;
+                pageScroll.ChangeView(null, 0, null, true);
+                if (selectedPage == "test") UpdateLiveInput();
+            };
         }
-        Jump("按键和摇杆", model); Jump("震动", rumble); Jump("六轴", motionCard);
-        page.Children.Add(rumble); page.Children.Add(motionCard);
+        activeTest = TestSection.Input;
+        AddSection(TestSection.Input, "按键与摇杆", BuildInputPanel());
+        AddSection(TestSection.Rumble, "震动", (FrameworkElement)RumbleTestCard());
+        AddSection(TestSection.Motion, "六轴", (FrameworkElement)MotionTestCard());
+    }
+
+    private void OpenTest(TestSection section = TestSection.Input)
+    {
+        SelectPage("test");
+        if (testSections.TryGetValue(section, out var view)) view.Tab.IsChecked = true;
+        pageScroll.ChangeView(null, 0, null, true);
+    }
+
+    private void UpdateTestStatus(ConnectionPresentation state)
+    {
+        var info = state.Info;
+        var style = (Style)Application.Current.Resources[info.IsActive ? "DefaultButtonStyle" : "AccentButtonStyle"];
+        if (connectButton.Style != style) connectButton.Style = style;
+        statusText.Text = info.Phase switch {
+            ConnectionPhase.Idle => "先拔掉 USB 线，点击「连接手柄」，再长按顶部 SYNC 键。",
+            ConnectionPhase.Connected => "",
+            _ => info.Message
+        };
+        statusText.Visibility = statusText.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        testReadout?.ShowConnection(state, settings.Layout);
+    }
+
+    private FrameworkElement BuildInputPanel()
+    {
+        var content = new StackPanel { Spacing = 14 };
+        var model = controllerView;
+        testReadout = new TestReadout(() => SelectPage("mapping"));
+        var readings = testReadout;
+        var name = Text("Switch 2 Pro Controller", 18, true);
+        var legend = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center,
+            Children = { new Border { Width = 8, Height = 8, CornerRadius = new(4), Background = Brush(AppPalette.Accent) },
+                Text("按下时高亮", 12, false, AppPalette.Muted) } };
+        var header = ConnectionRow(name, new Grid { Children = { legend, readings.CompactStats } });
+        var artwork = new StackPanel { Spacing = 14, Children = { header, model, readings.CompactKeys },
+            VerticalAlignment = VerticalAlignment.Center };
+        var preview = Card(artwork, 20);
+        var hero = new Grid { ColumnSpacing = 16 };
+        hero.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
+        var sidebar = new ColumnDefinition { Width = new(315) };
+        hero.ColumnDefinitions.Add(sidebar);
+        hero.Children.Add(preview);
+        Grid.SetColumn(readings.Panel, 1); hero.Children.Add(readings.Panel);
+        void FitPreview()
+        {
+            var width = hero.ActualWidth;
+            if (width < 1) return;
+            bool compact = width < 700;
+            var side = compact ? 0 : Math.Clamp(width * .35, 276, 368);
+            sidebar.Width = new(side);
+            hero.ColumnSpacing = compact ? 0 : 16;
+            readings.Compact = compact;
+            legend.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+            name.FontSize = compact ? 15 : 18;
+            preview.Padding = new(compact ? 12 : 20);
+            artwork.Spacing = compact ? 10 : 14;
+            // Preserve the vector's uniform scale and leave space for the trigger and rear indicators.
+            double naturalHeight = compact ? width * .68 : (width - side - 56) * .84;
+            double available = Math.Max(286, pageScroll.ActualHeight - 154);
+            model.Height = Math.Clamp(Math.Min(naturalHeight, available), compact ? 286 : 320, compact ? 380 : 510);
+        }
+        hero.SizeChanged += (_, _) => FitPreview();
+        pageScroll.SizeChanged += (_, _) => FitPreview();
+        content.Children.Add(hero);
+        var left = leftPlot; var right = rightPlot;
+        var trail = new CheckBox { Content = "显示摇杆轨迹", IsChecked = left.ShowTrail };
+        trail.Checked += (_, _) => left.ShowTrail = right.ShowTrail = true;
+        trail.Unchecked += (_, _) => left.ShowTrail = right.ShowTrail = false;
+        var clear = new Button { Content = "清空轨迹" };
+        clear.Click += (_, _) => { left.Clear(); right.Clear(); };
+        var axes = new StackPanel { Spacing = 4, Children = { Text("摇杆与扳机", 18, true),
+            Text("● 原始输入    ○ 死区处理后", 12, false, AppPalette.Muted) } };
+        var axisHeader = ConnectionRow(axes, new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10,
+            VerticalAlignment = VerticalAlignment.Center, Children = { trail, clear } });
+        axisHeader.Margin = new(2, 8, 2, 0);
+        content.Children.Add(axisHeader);
+        content.Children.Add(Columns(StickCard("左摇杆", leftPlot, leftValues, leftOutput, leftOffset), StickCard("右摇杆", rightPlot, rightValues, rightOutput, rightOffset), 1, 1));
+        content.Children.Add(Columns(TriggerCard("ZL · 左扳机", leftTrigger, live.leftTriggerState), TriggerCard("ZR · 右扳机", rightTrigger, live.rightTriggerState), 1, 1));
+        content.Children.Add(Text("松开摇杆后观察中心偏移。数字扳机只有按下和松开两种状态。", 12, false, AppPalette.Muted));
         var top = new HyperlinkButton { Content = "回到顶部" };
-        top.Click += (_, _) => { pageScroll.ChangeView(null, 0, null, true); connectButton.Focus(FocusState.Programmatic); };
-        page.Children.Add(top);
+        top.Click += (_, _) => { pageScroll.ChangeView(null, 0, null, true); testSections[TestSection.Input].Tab.Focus(FocusState.Programmatic); };
+        content.Children.Add(top);
+        return content;
     }
 
     private void UpdateTestInput(ControllerInput? state)
     {
-        inputText.Text = state is null ? "尚未接收输入 · 连接后自动开始检测" : $"● 正在接收 · {controller.Info.Hertz:F1} Hz · {controller.Info.Reports:N0} 份报告";
+        if (activeTest == TestSection.Rumble) { UpdateRumbleStatus(); return; }
+        if (activeTest == TestSection.Motion) { UpdateMotionTest(); return; }
+        controllerView.Update(state);
+        testReadout?.ShowInput(state, controller.RecentPress);
         leftPlot.Update(state?.UnfilteredLeft, state?.Left, settings.Deadzone); rightPlot.Update(state?.UnfilteredRight, state?.Right, settings.Deadzone);
-        live.leftTriggerState.Text = state is null ? "等待输入" : state.Xbox.LeftTrigger > 0 ? "已按下" : "未按下";
-        live.rightTriggerState.Text = state is null ? "等待输入" : state.Xbox.RightTrigger > 0 ? "已按下" : "未按下";
-        leftTrigger.Value = state?.Xbox.LeftTrigger ?? 0; rightTrigger.Value = state?.Xbox.RightTrigger ?? 0;
-        var recent = state is null ? null : controller.RecentPress;
-        bool hasKeys = state is not null && (state.LeftButtons | state.RightButtons | state.ExtraButtons) != 0;
-        var pressed = hasKeys ? state : recent;
-        xboxButtons.Text = pressed is null ? "按下任意按键，松开后保留最近记录 1 秒。" :
-            (hasKeys ? "手柄 " : "最近按下 ") + PhysicalLabels(pressed) +
-            "  →  逻辑键 " + XboxLabels(pressed.Xbox) + (CurrentOutputMode == GameOutputMode.DualSenseExperimental ?
-                "  →  DualSense " + XboxLabels(pressed.Xbox, true) : "  →  Xbox " + XboxLabels(pressed.Xbox));
-        if (hasKeys && recent is not null && !ReferenceEquals(recent, state))
-            xboxButtons.Text += "\n最近按下 " + PhysicalLabels(recent);
+        bool zl = ControllerProtocol.IsPressed("ZL", state), zr = ControllerProtocol.IsPressed("ZR", state);
+        live.leftTriggerState.Text = state is null ? "等待输入" : zl ? "已按下" : "未按下";
+        live.rightTriggerState.Text = state is null ? "等待输入" : zr ? "已按下" : "未按下";
+        leftTrigger.Value = zl ? 255 : 0; rightTrigger.Value = zr ? 255 : 0;
         if (state is null) {
             leftValues.Text = rightValues.Text = "X  —    Y  —";
             leftOutput.Text = rightOutput.Text = "输出  — / —";
@@ -81,6 +170,125 @@ public sealed partial class MainWindow
         leftOutput.Text = $"输出  {leftFiltered.X:F3} / {leftFiltered.Y:F3}"; rightOutput.Text = $"输出  {rightFiltered.X:F3} / {rightFiltered.Y:F3}";
         leftOffset.Text = $"中心偏移  {Math.Sqrt(left.X * left.X + left.Y * left.Y) * 100:F1}%";
         rightOffset.Text = $"中心偏移  {Math.Sqrt(right.X * right.X + right.Y * right.Y) * 100:F1}%";
+    }
+
+    // Keep both arrangements in their own visual trees. A resize never moves a focused element.
+    private sealed class TestReadout
+    {
+        public Grid Panel { get; } = new() { RowSpacing = 14 };
+        public TextBlock CompactStats { get; } = Text("", 12, false, AppPalette.Muted);
+        public TextBlock CompactKeys { get; } = Text("", 13, true);
+        private readonly TextBlock rate = Text("—", 23, true);
+        private readonly TextBlock reports = Text("—", 23, true);
+        private readonly TextBlock source = Text("等待连接", 12, false, AppPalette.Muted);
+        private readonly TextBlock physical = Text("—", 16, true);
+        private readonly TextBlock logical = Text("—", 16, true);
+        private readonly TextBlock output = Text("—", 16, true);
+        private readonly TextBlock outputName = Text("", 13, false, AppPalette.Muted);
+        private readonly TextBlock footnote = Text("", 12, false, AppPalette.Muted);
+        private readonly HyperlinkButton layout = new() { Padding = new(2, 0, 2, 0), FontSize = 13 };
+        private readonly Border physicalKey;
+        private readonly SolidColorBrush selected = Brush(AppPalette.Soft), normal = Brush("F4F5F6");
+        private readonly SolidColorBrush red = Brush(AppPalette.AccentText), ink = Brush(AppPalette.Text);
+        private bool enhanced;
+        private (int Physical, ushort Buttons, byte Left, byte Right, int Recent, bool Available, bool Enhanced)? last;
+
+        public bool Compact
+        {
+            set {
+                Panel.Visibility = value ? Visibility.Collapsed : Visibility.Visible;
+                CompactKeys.Visibility = CompactStats.Visibility = value ? Visibility.Visible : Visibility.Collapsed;
+            }
+        }
+
+        public TestReadout(Action openMapping)
+        {
+            Panel.RowDefinitions.Add(new() { Height = GridLength.Auto });
+            Panel.RowDefinitions.Add(new() { Height = new(1, GridUnitType.Star) });
+            var metrics = new Grid { ColumnSpacing = 15 };
+            metrics.ColumnDefinitions.Add(new()); metrics.ColumnDefinitions.Add(new());
+            StackPanel Metric(string label, TextBlock value) => new() { Spacing = 3,
+                Children = { Text(label, 12, false, AppPalette.Muted), value } };
+            metrics.Children.Add(Metric("回报率", rate));
+            var counts = Metric("累计报告", reports);
+            Grid.SetColumn(counts, 1); metrics.Children.Add(counts);
+            source.VerticalAlignment = VerticalAlignment.Center;
+            Panel.Children.Add(Card(new StackPanel { Spacing = 18, Children = {
+                ConnectionRow(Text("实时输入", 17, true), source), metrics } }, 20));
+
+            layout.Click += (_, _) => openMapping();
+            ToolTipService.SetToolTip(layout, "打开按键映射，更改布局");
+            var values = new Grid { RowSpacing = 12 };
+            void AddRow(FrameworkElement row, bool expand = false) {
+                Grid.SetRow(row, values.RowDefinitions.Count);
+                values.RowDefinitions.Add(new() { Height = expand ? new(1, GridUnitType.Star) : GridLength.Auto });
+                values.Children.Add(row);
+            }
+            Border Key(TextBlock value) {
+                value.HorizontalAlignment = HorizontalAlignment.Center;
+                value.VerticalAlignment = VerticalAlignment.Center;
+                return new Border { CornerRadius = new(9), Padding = new(12, 6, 12, 6), MinWidth = 46,
+                    MinHeight = 36, Background = normal, Child = value, MaxWidth = 158, VerticalAlignment = VerticalAlignment.Center };
+            }
+            Grid Line(TextBlock label, Border key) {
+                label.VerticalAlignment = VerticalAlignment.Center;
+                return ConnectionRow(label, key);
+            }
+            physicalKey = Key(physical);
+            var heading = Text("按键映射", 17, true); heading.VerticalAlignment = VerticalAlignment.Center;
+            AddRow(ConnectionRow(heading, layout));
+            AddRow(Line(Text("手柄按键", 13, false, AppPalette.Muted), physicalKey), true);
+            AddRow(Line(Text("逻辑按键", 13, false, AppPalette.Muted), Key(logical)), true);
+            AddRow(Line(outputName, Key(output)), true);
+            AddRow(new Border { Height = 1, Background = Brush(AppPalette.Border) });
+            footnote.MinHeight = 36;
+            AddRow(footnote);
+            var mapping = Card(values, 20);
+            Grid.SetRow(mapping, 1); Panel.Children.Add(mapping);
+            Compact = false;
+        }
+
+        public void ShowConnection(ConnectionPresentation view, ButtonLayout preset)
+        {
+            var info = view.Info;
+            enhanced = view.Enhanced;
+            source.Text = view.Connected ? "正在接收" : view.PhaseLabel;
+            string hz = view.Connected ? $"{info.Hertz:F1} Hz" : "—";
+            rate.Text = hz;
+            reports.Text = view.Connected ? $"{info.Reports:N0}" : "—";
+            CompactStats.Text = view.Connected ? $"{hz}  ·  {info.Reports:N0} 份报告" : "等待输入";
+            outputName.Text = enhanced ? "DualSense" : "Xbox 360";
+            layout.Content = preset == ButtonLayout.Labels ? "按字母  ›" : "按位置  ›";
+        }
+
+        public void ShowInput(ControllerInput? input, ControllerInput? recent)
+        {
+            static int Id(ControllerInput? item) => item is null ? 0 :
+                item.RightButtons | item.LeftButtons << 8 | item.ExtraButtons << 16;
+            if (input is null) recent = null;
+            bool down = Id(input) != 0;
+            var shown = down ? input : recent;
+            var report = shown?.Xbox ?? default;
+            var key = (Id(input), report.Buttons, report.LeftTrigger, report.RightTrigger, Id(recent), input != null, enhanced);
+            if (last == key) return;
+            last = key;
+            physicalKey.Background = down ? selected : normal;
+            physical.Foreground = down ? red : ink;
+            physical.Text = shown is null ? "—" : PhysicalLabels(shown);
+            logical.Text = shown is null ? "—" : XboxLabels(report);
+            output.Text = enhanced && shown is not null ? XboxLabels(report, true) : logical.Text;
+            bool noOutput = shown is not null && report.Buttons == 0 && report.LeftTrigger == 0 && report.RightTrigger == 0;
+            bool hasRear = ControllerProtocol.IsPressed("GL", shown) || ControllerProtocol.IsPressed("GR", shown);
+            footnote.Text = input is null ? "连接手柄后，可查看按键在游戏中的对应关系。" :
+                recent is not null && Id(recent) != Id(input) ? "最近按下  " + PhysicalLabels(recent) + "  ·  保留 1 秒" :
+                noOutput && hasRear ? "当前没有游戏按键输出，可在「按键映射」中设置背键。" :
+                noOutput ? "此按键仅用于检测，未映射到游戏。" : down ? "松开后保留最近记录 1 秒。" :
+                "按下任意按键，在这里查看映射结果。";
+            CompactKeys.Text = shown is null ? footnote.Text :
+                (down ? "手柄 " : "最近按下 ") + physical.Text + "    →    逻辑键 " + logical.Text +
+                "    →    " + outputName.Text + "  " + output.Text +
+                (down && recent is not null && Id(recent) != Id(input) ? "\n最近按下  " + PhysicalLabels(recent) : "");
+        }
     }
     private static readonly string[] Keys = ["A","B","X","Y","L","R","ZL","ZR","−","+","LS","RS","↑","↓","←","→","HOME","截图","GL","GR","C"];
     private static string PhysicalLabels(ControllerInput input) => string.Join(" + ", Keys.Where(key => ControllerProtocol.IsPressed(key, input)));

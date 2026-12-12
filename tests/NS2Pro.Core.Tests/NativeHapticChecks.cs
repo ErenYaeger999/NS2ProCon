@@ -75,6 +75,8 @@ internal static class NativeHapticChecks
         Check(chord.All(expected => burst.Take(tick + Stopwatch.Frequency / 50).Report.Equals(expected)) && !burst.HasPending,
             "a 20 ms backlog preserves a double tap, D-pad chord and both digital trigger transitions");
 
+        await CheckLowLatencyAsync(Check);
+
         foreach (bool reset in new[] { false, true }) {
             using var stream = new HeldStream();
             // No socket is connected. Port zero rejects cleanup commands before any connect.
@@ -204,7 +206,10 @@ internal static class NativeHapticChecks
         }
         try {
             Check((await ViiperGamepad.ProbeAsync(port)).Contains("test-v5"), "non-mutating backend identity probe");
-            using (var output = await ViiperGamepad.CreateAsync(port, CancellationToken.None)) {
+            var attached = new List<string>();
+            using (var output = await ViiperGamepad.CreateAsync(port, CancellationToken.None, () => attached.Add(requests.Last()))) {
+                Check(attached.Count == 1 && attached[0].StartsWith("bus/47/add "),
+                    "audio protection starts on bus attachment before the feedback stream handshake");
                 int richFrames = 0;
                 var ordinary = new ConcurrentQueue<(byte Low, byte High)>();
                 var forwarded = new ConcurrentQueue<long>();
@@ -256,10 +261,84 @@ internal static class NativeHapticChecks
         }
         return passed;
     }
+
+    private static async Task CheckLowLatencyAsync(Action<bool, string> check)
+    {
+        long tick = Stopwatch.Frequency;
+        var buffer = new DualSenseInputBuffer();
+        var axes = new XboxReport { LeftX = 1234, RightY = 5678 };
+        var moving = new MotionState(new(7, 0, 0), new(0, 1, 0), tick);
+        check(buffer.Update(axes, tick, tick) && !buffer.HasPending && buffer.UpdateMotion(moving, tick),
+            "stick-only and sensor-only changes request immediate writes without queueing button edges");
+        long refreshed = tick + Stopwatch.Frequency / 10;
+        check(!buffer.Update(axes, refreshed, refreshed) &&
+            !buffer.UpdateMotion(moving with { ReceivedAt = refreshed }, refreshed) &&
+            buffer.Take(refreshed + Stopwatch.Frequency / 10) is { ReceivedAt: var at, Motion.Gyroscope.X: 7 } && at == refreshed,
+            "identical values refresh timestamps without a second wake or premature gyro expiry");
+        long expired = refreshed + Stopwatch.Frequency / 5;
+        check(buffer.Take(expired).Motion?.Gyroscope == default(MotionVector) &&
+            buffer.UpdateMotion(moving with { ReceivedAt = expired }, expired) &&
+            buffer.Take(expired).Motion?.Gyroscope.X == 7, "the same gyro value wakes again after expiry");
+        check(buffer.UpdateMotion(null, expired) && !buffer.UpdateMotion(null, expired),
+            "motion clear wakes once, even without a new controls report");
+        buffer.Update(new() { Buttons = 0x1000 }, expired, expired);
+        buffer.Update(default, expired, expired);
+        check(!buffer.Update(axes, expired, expired) && !buffer.UpdateMotion(moving with { ReceivedAt = expired }, expired) &&
+            buffer.Take(expired) is { Report.Buttons: 0x1000, Report.RightY: 5678, Motion.Gyroscope.X: 7 } &&
+            buffer.Take(expired).Report.Buttons == 0, "new analog data rides queued taps without speeding through both edges");
+
+        // Disable periodic refresh so a missing wake cannot pass by waiting for a timer.
+        using var stream = new HeldStream();
+        using var pad = new ViiperGamepad(0, 0, new TcpClient(), stream, Timeout.Infinite);
+        using var physical = new InputStreamSession();
+        var forwarded = new ConcurrentQueue<long>();
+        pad.InputForwarded += forwarded.Enqueue;
+        var center = new StickCalibration(new(2048, 2048), new(2047, 2047), new(2048, 2048));
+        await using var pump = new ControllerInputPump(physical, pad, null, new(), new(), new(),
+            [center, center], (_, _, _) => { }, () => { });
+        async Task<byte[]> Body(int index) {
+            await HapticChecks.Until(() => stream.Bodies.Count > index);
+            return stream.Bodies.ElementAt(index);
+        }
+        await stream.Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        for (int x = 2048; x < 4095; x += 32)
+            pump.ReceiveNative([0, 0x14, 0, 0, 0, (byte)x, (byte)(x >> 8), 128, 0, 8, 128], Stopwatch.GetTimestamp());
+        long native = Stopwatch.GetTimestamp();
+        pump.ReceiveNative([0, 0x14, 0, 0, 0, 255, 15, 128, 0, 8, 128], native);
+        stream.Resume.TrySetResult();
+        check((await Body(1))[0] == 127, "a stick burst wakes the actual writer without a timer and forwards only its latest position");
+
+        byte[] packet = new byte[63];
+        packet[0] = 1; packet[4] = 8; packet[53] = 16; packet[54] = 100;
+        new byte[] { 255, 15, 128, 0, 8, 128 }.CopyTo(packet, 10);
+        check(pump.ReceiveCommon(packet, Stopwatch.GetTimestamp()), "the secondary FD2 channel supplies motion");
+        var motion = await Body(2);
+        check(motion[0] == 127 && motion[4] == 0 && BinaryPrimitives.ReadInt16LittleEndian(motion.AsSpan(21)) == 112,
+            "an independent gyro update wakes the writer without taking button ownership");
+
+        pump.SelectCommon(true);
+        check((await Body(3)).SequenceEqual(DualSenseWire.Input(default)), "source handover sends an immediate neutral barrier");
+        packet[0]++; packet[54] = 200;
+        long common = Stopwatch.GetTimestamp();
+        check(pump.ReceiveCommon(packet, common), "the primary FD2 channel supplies controls and motion");
+        var combined = await Body(4);
+        check(combined[0] == 127 && combined[4] == 0x20 && BinaryPrimitives.ReadInt16LittleEndian(combined.AsSpan(21)) == 224,
+            "the first submitted packet for a shared notification contains its stick, press and matching gyro");
+        packet[0]++; packet[54] = 50;
+        long gyro = Stopwatch.GetTimestamp();
+        pump.ReceiveCommon(packet, gyro);
+        check(BinaryPrimitives.ReadInt16LittleEndian((await Body(5)).AsSpan(21)) == 56,
+            "the next gyro change wakes independently of unchanged controls with no extra split packet");
+        physical.End("test link loss", lost: true);
+        check((await Body(6)).SequenceEqual(DualSenseWire.Input(default)) && forwarded.SequenceEqual(new[] { native, common, gyro }),
+            "link loss clears the wire and host timing counts only physical control frames");
+    }
+
     private sealed class NonPumpingContext : SynchronizationContext { public override void Post(SendOrPostCallback callback, object? state) { } }
     private sealed class HeldStream : MemoryStream
     {
         public readonly ConcurrentQueue<(int Buttons, int Dpad, int Gyro)> Packets = new();
+        public readonly ConcurrentQueue<byte[]> Bodies = new();
         public readonly TaskCompletionSource Started = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public readonly TaskCompletionSource Resume = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
@@ -270,6 +349,7 @@ internal static class NativeHapticChecks
         public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
         {
             var body = buffer.Span[DualSenseWire.HeaderSize..];
+            Bodies.Enqueue(body.ToArray());
             Packets.Enqueue((BinaryPrimitives.ReadInt32LittleEndian(body[4..]), body[8], BinaryPrimitives.ReadInt16LittleEndian(body[21..])));
             if (Started.TrySetResult()) await Resume.Task.WaitAsync(cancellationToken);
         }

@@ -19,9 +19,11 @@ public sealed class AppSettings
     public static string FilePath => Path.Combine(DataDirectory, "settings.json");
     public ButtonLayout Layout { get { lock (stateGate) return field; } set { lock (stateGate) field = value; } } = ButtonLayout.Labels;
     public double Deadzone { get { lock (stateGate) return field; } set { lock (stateGate) field = value; } } = .06;
+    public RearButtonMapping RearButtons { get { lock (stateGate) return field; } set { lock (stateGate) field = value.Normalized(); } }
     public string Theme { get { lock (stateGate) return field; } set { lock (stateGate) field = value; } } = "Light";
     public bool CloseToTray { get { lock (stateGate) return field; } set { lock (stateGate) field = value; } }
     public bool AutoStartConnection { get { lock (stateGate) return field; } set { lock (stateGate) field = value; } }
+    public bool HighReportRate { get { lock (stateGate) return field; } set { lock (stateGate) field = value; } }
     public bool RumbleEnabled { get { lock (stateGate) return field; } set { lock (stateGate) field = value; } } = true;
     public double RumbleStrength { get { lock (stateGate) return field; } set { lock (stateGate) field = value; } } = .65;
     public int ViiperPort { get { lock (stateGate) return field; } set { lock (stateGate) field = value; } } = 3242;
@@ -119,6 +121,11 @@ public sealed class AppSettings
     internal (string Address, long Revision) GetAddressPreference()
     {
         lock (stateGate) return (LastControllerAddress, addressRevision);
+    }
+
+    internal (ButtonLayout Layout, double Deadzone, RearButtonMapping Rear) GetInputSettings()
+    {
+        lock (stateGate) return (Layout, Deadzone, RearButtons);
     }
 
     internal void RememberConnection(string mac, long revision)

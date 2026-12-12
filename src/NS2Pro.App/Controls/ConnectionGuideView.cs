@@ -135,7 +135,7 @@ public sealed class ConnectionGuideView : UserControl
             environmentStatus.Text = report is null ? checking ? "正在检查电脑…" : "等待重新检查" :
                 !report.System.Ready ? report.System.Detail : !report.Bluetooth.Ready ? report.Bluetooth.Detail :
                 failed ? (preferred ? "增强不可用，" : "") + report.Driver.Detail :
-                preferred && state.Enhancement.Ready ? "✓  蓝牙和增强输出已就绪" :
+                preferred && state.Enhancement.Ready ? "✓  蓝牙和增强后端已就绪，连接时验证输出" :
                 preferred && state.Enhancement.Phase == EnhancementPhase.Unchecked ? "蓝牙已就绪，连接时检测增强输出" :
                 preferred ? "✓  通用输出可用，增强未就绪" : "✓  Windows、蓝牙和通用驱动均已就绪";
             environmentStatus.Foreground = Brush(failed ? "925617" : usable ? "146C48" : AppPalette.Muted);

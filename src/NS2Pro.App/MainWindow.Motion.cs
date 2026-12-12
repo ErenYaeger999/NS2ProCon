@@ -18,12 +18,7 @@ public sealed partial class MainWindow
     private Border? motionFirstUse;
     private TextBlock? motionNextStep;
 
-    private void OpenMotionTest()
-    {
-        SelectPage("test");
-        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low,
-            () => (motionFirstUse?.Parent as FrameworkElement)?.StartBringIntoView());
-    }
+    private void OpenMotionTest() => OpenTest(TestSection.Motion);
 
     private UIElement MotionSettingsCard()
     {
