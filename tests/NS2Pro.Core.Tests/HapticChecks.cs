@@ -30,6 +30,27 @@ internal static class HapticChecks
         Check(HapticProtocol.TestFrame(HapticTest.Right, TimeSpan.Zero).Left.IsSilent, "right identification leaves left quiet");
         Check(HapticProtocol.TestFrame(HapticTest.Click, TimeSpan.FromMilliseconds(70)).IsSilent, "click has a short finite envelope");
         Check(HapticProtocol.TestFrame(HapticTest.Pulses, TimeSpan.FromMilliseconds(150)).IsSilent, "pulse silence is encoded");
+        var elapsed = TimeSpan.Zero;
+        var transitions = new List<int>();
+        while (elapsed < HapticProtocol.TestDuration(HapticTest.Pulses)) {
+            var (step, untilChange) = HapticProtocol.TestStep(HapticTest.Pulses, elapsed);
+            if (untilChange <= TimeSpan.Zero || transitions.Count >= 6) throw new Exception("Pulse envelope did not advance");
+            transitions.Add((int)elapsed.TotalMilliseconds);
+            Check(step.IsSilent == (transitions.Count % 2 == 0), "each pulse alternates with a scheduled silence");
+            elapsed += untilChange;
+        }
+        Check(transitions.SequenceEqual(new[] { 0, 70, 300, 370, 600, 670 }) && elapsed == TimeSpan.FromSeconds(1),
+            "virtual time advances directly to each of three pulses without spinning in a quiet interval");
+
+        await using (var pulses = new HapticSession((_, _) => Task.CompletedTask, true, 1)) {
+            pulses.SetInputAvailable(true);
+            Check(pulses.BeginTest(HapticTest.Pulses), "start a complete pulse train");
+            await Until(() => !pulses.Status.Testing);
+            Check(pulses.Evaluations < 150, "a silent gap cannot keep the writer evaluating the same frame");
+            pulses.SubmitRich(default);
+            await Task.Delay(130);
+            Check(pulses.Evaluations < 160, "a silent native sample waits for its lease to expire");
+        }
 
         var records = new ConcurrentQueue<byte[]>();
         int inFlight = 0, maximumFlight = 0;
@@ -132,6 +153,29 @@ internal static class HapticChecks
             await Until(() => timeout.Status.Faulted, 2200);
         }
         Check(timed.ElapsedMilliseconds < 3000, "blocked BLE writes and cleanup have bounded deadlines");
+
+        async Task PendingWrite(bool lateFault)
+        {
+            var native = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            int attempts = 0, cancels = 0;
+            var blocked = new HapticSession(async (_, ct) => {
+                Interlocked.Increment(ref attempts);
+                using var registration = ct.Register(() => Interlocked.Increment(ref cancels));
+                started.TrySetResult();
+                await native.Task; // Requesting cancellation does not settle the real operation.
+            }, true, 1);
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            await blocked.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(3));
+            Check(blocked.Status.Faulted && blocked.FailedStage is not null && attempts == 1 && cancels == 1 &&
+                !blocked.WhenSettled.IsCompleted, "shutdown is bounded without starting a second write on an uncertain lane");
+            if (lateFault) native.SetException(new IOException("late GATT error"));
+            else native.SetResult();
+            await blocked.WhenSettled.WaitAsync(TimeSpan.FromSeconds(2));
+            Check(attempts == 1 && !blocked.Status.Ready, "late completion settles the fence without reviving rumble");
+        }
+        await PendingWrite(lateFault: false);
+        await PendingWrite(lateFault: true);
 
         int failures = 0;
         await using (var broken = new HapticSession((_, _) => { failures++; throw new IOException("injected write failure"); }, true, 1)) {

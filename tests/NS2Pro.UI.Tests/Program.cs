@@ -4,7 +4,7 @@ using System.Text.Json;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 
-internal static class Program
+internal static partial class Program
 {
     private const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
     private static readonly string Report = Path.Combine(AppContext.BaseDirectory, "dependency-smoke-result.json");
@@ -69,7 +69,7 @@ internal static class Program
                         var optionGroup = (Microsoft.UI.Xaml.Controls.StackPanel)overviewOptions.Values.First().Parent;
                         var optionBorder = (Microsoft.UI.Xaml.Controls.Border)optionGroup.Parent;
                         var mappingRow = (Microsoft.UI.Xaml.Controls.Grid)optionBorder.Parent;
-                        var rowCard = (Microsoft.UI.Xaml.Controls.Border)mappingRow.Parent;
+                        var rowCard = mappingRow;
                         if (rowCard.ActualHeight > 85 || Microsoft.UI.Xaml.Controls.Grid.GetRow(optionBorder) != 0 || mappingRow.Children.Count != 2)
                             throw new Exception($"Overview preset is not a compact single row: {rowCard.ActualWidth} x {rowCard.ActualHeight}");
                         Passed.Add($"Overview presets share a compact row ({rowCard.ActualWidth:F0} x {rowCard.ActualHeight:F0}), without a separate edit button");
@@ -79,14 +79,14 @@ internal static class Program
                         mappingRow.Width = double.NaN; window.Content.UpdateLayout(); await Task.Delay(100); window.Content.UpdateLayout();
                         if (Microsoft.UI.Xaml.Controls.Grid.GetRow(optionBorder) != 0) throw new Exception("Wide layout did not return to one row");
                         Passed.Add("Narrow layout wraps without clipping and returns to one row when widened");
-                        window.GetType().GetField("wantsEnhanced", Private)!.SetValue(window, false);
+                        layoutSettings.PreferNativeHaptics = false;
                         window.GetType().GetField("lastEnhancementStatus", Private)!.SetValue(window, null);
                         window.GetType().GetMethod("UpdateEnhancementUi", Private)!.Invoke(window, null);
                         var modes = (Microsoft.UI.Xaml.Controls.ComboBox)window.GetType().GetField("gameMode", Private)!.GetValue(window)!;
                         var panel = (Microsoft.UI.Xaml.Controls.StackPanel)window.GetType().GetField("enhancementPanel", Private)!.GetValue(window)!;
                         if (modes.Items.Count != 2 || panel.Visibility != Visibility.Collapsed) throw new Exception("Default game mode must stay compact");
                         Passed.Add("Default game mode stays compact with enhanced details hidden");
-                        window.GetType().GetField("wantsEnhanced", Private)!.SetValue(window, true);
+                        layoutSettings.PreferNativeHaptics = true;
                         var manager = window.GetType().GetField("enhancement", Private)!.GetValue(window)!;
                         var setState = manager.GetType().GetMethod("Set", Private)!;
                         var refresh = window.GetType().GetMethod("UpdateEnhancementUi", Private)!;
@@ -104,7 +104,7 @@ internal static class Program
                         var liveOverview = PageLive("overview");
                         var batteryLabel = (Microsoft.UI.Xaml.Controls.TextBlock)liveOverview.GetType().GetField("batteryText")!.GetValue(liveOverview)!;
                         var batteryState = (Microsoft.UI.Xaml.Controls.TextBlock)liveOverview.GetType().GetField("batteryState")!.GetValue(liveOverview)!;
-                        var batteryIcon = (NS2Pro.App.Controls.BatteryIcon)liveOverview.GetType().GetField("batteryIcon")!.GetValue(liveOverview)!;
+                        var batteryIcon = (NS2Pro.App.Controls.BatteryIcon)liveOverview.GetType().GetProperty("batteryIcon")!.GetValue(liveOverview)!;
                         var lightning = (Microsoft.UI.Xaml.Shapes.Path)batteryIcon.GetType().GetField("lightning", Private)!.GetValue(batteryIcon)!;
                         var liveRefresh = window.GetType().GetMethod("UpdateLiveInput", Private)!;
                         var inputField = previewController.GetType().GetField("input", Private)!;
@@ -133,7 +133,7 @@ internal static class Program
                         var currentButton = (Microsoft.UI.Xaml.Controls.Button)liveOverview.GetType().GetField("connectButton")!.GetValue(liveOverview)!;
                         var currentHz = (Microsoft.UI.Xaml.Controls.TextBlock)liveOverview.GetType().GetField("hzText")!.GetValue(liveOverview)!;
                         var outputHint = (Microsoft.UI.Xaml.Controls.TextBlock)liveOverview.GetType().GetField("outputStatus")!.GetValue(liveOverview)!;
-                        if (!Equals(currentButton.Content, "断开 PC 连接") || currentHz.Text != "—" || !outputHint.Text.Contains("等待手柄输入"))
+                        if (!Equals(currentButton.Content, "断开 PC 连接") || currentHz.Text != "—" || !outputHint.Text.Contains("暂停输出"))
                             throw new Exception("Input loss looks ready or removes the explicit disconnect action");
                         var errorInfo = new NS2Pro.App.Services.ConnectionInfo(NS2Pro.App.Services.ConnectionPhase.Error, "输入恢复失败，请重新连接");
                         infoField.SetValue(previewController, errorInfo); connectionRefresh.Invoke(window, [errorInfo]);
@@ -148,9 +148,9 @@ internal static class Program
                         var motionProgress = (Microsoft.UI.Xaml.Controls.ProgressBar)window.GetType().GetField("motionProgress", Private)!.GetValue(window)!;
                         var motionFirstUse = (Microsoft.UI.Xaml.Controls.Border)window.GetType().GetField("motionFirstUse", Private)!.GetValue(window)!;
                         var motionNextStep = (Microsoft.UI.Xaml.Controls.TextBlock)window.GetType().GetField("motionNextStep", Private)!.GetValue(window)!;
-                        var savedMode = previewSettings.OutputMode; bool savedPreference = previewSettings.PreferNativeHaptics;
-                        previewSettings.OutputMode = NS2Pro.App.Services.GameOutputMode.Xbox; previewSettings.PreferNativeHaptics = false;
-                        window.GetType().GetField("wantsEnhanced", Private)!.SetValue(window, false);
+                        bool savedPreference = previewSettings.PreferNativeHaptics;
+                        previewSettings.PreferNativeHaptics = false;
+                        layoutSettings.PreferNativeHaptics = false;
                         motionRefresh.Invoke(window, null);
                         if (motionCard.Visibility != Visibility.Collapsed || motionButton.IsEnabled || !motionCopy.Text.Contains("DualSense"))
                             throw new Exception("Xbox exposes inactive motion settings or an enabled calibration action");
@@ -162,10 +162,9 @@ internal static class Program
                         System.Buffers.Binary.BinaryPrimitives.WriteInt16LittleEndian(motionPacket.AsSpan(54), 100);
                         motionSession.Submit(motionPacket, motionNow);
                         previewController.GetType().GetField("motion", Private)!.SetValue(previewController, motionSession);
-                        previewController.GetType().GetField("activeOutputMode", Private)!.SetValue(previewController, NS2Pro.App.Services.GameOutputMode.DualSenseExperimental);
                         previewController.GetType().GetField("info", Private)!.SetValue(previewController,
-                            new NS2Pro.App.Services.ConnectionInfo(NS2Pro.App.Services.ConnectionPhase.Connected, "体感界面隔离检查"));
-                        window.GetType().GetField("wantsEnhanced", Private)!.SetValue(window, true);
+                            new NS2Pro.App.Services.ConnectionInfo(NS2Pro.App.Services.ConnectionPhase.Connected, "体感界面隔离检查") { Output = NS2Pro.App.Services.GameOutputMode.DualSenseExperimental });
+                        layoutSettings.PreferNativeHaptics = true;
                         window.GetType().GetMethod("SelectPage", Private)!.Invoke(window, ["test"]);
                         motionRefresh.Invoke(window, null); window.Content.UpdateLayout();
                         if (!motionButton.IsEnabled || motionCard.Visibility != Visibility.Visible || !motionCopy.Text.Contains("六轴已就绪"))
@@ -182,7 +181,7 @@ internal static class Program
                         motionRefresh.Invoke(window, null);
                         if (motionButton.IsEnabled || previewController.CalibrateMotion()) throw new Exception("A disconnecting session accepts a new calibration");
                         previewController.GetType().GetField("info", Private)!.SetValue(previewController,
-                            new NS2Pro.App.Services.ConnectionInfo(NS2Pro.App.Services.ConnectionPhase.Connected, "已连接"));
+                            new NS2Pro.App.Services.ConnectionInfo(NS2Pro.App.Services.ConnectionPhase.Connected, "已连接") { Output = NS2Pro.App.Services.GameOutputMode.DualSenseExperimental });
                         if (!previewController.CalibrateMotion()) throw new Exception("The visible action cannot start static calibration");
                         motionRefresh.Invoke(window, null);
                         if (motionButton.IsEnabled || motionProgress.Visibility != Visibility.Visible || !Equals(motionButton.Content, "正在校准…"))
@@ -195,6 +194,8 @@ internal static class Program
                         motionRefresh.Invoke(window, null);
                         if (motionFirstUse.Visibility != Visibility.Collapsed || motionProgress.Visibility != Visibility.Collapsed || !motionNextStep.Text.Contains("游戏／Steam"))
                             throw new Exception("Completed calibration retains onboarding or lacks the next game setup step");
+                        var savedCopy = (Microsoft.UI.Xaml.Controls.TextBlock)window.GetType().GetField("motionMetrics", Private)!.GetValue(window)!;
+                        if (savedCopy.Text.Contains("已保存")) throw new Exception("Unsaved calibration claims persistence");
                         Passed.Add("First-use motion steps disappear after successful calibration, with an explicit game/Steam setup handoff");
                         motionSession.Clear(); motionRefresh.Invoke(window, null);
                         if (motionButton.IsEnabled || motionProgress.Visibility != Visibility.Collapsed)
@@ -202,11 +203,10 @@ internal static class Program
                         motionTestCard.Width = double.NaN;
                         Passed.Add("Real six-axis test controls show motion, static calibration progress and immediate disconnect reset at wide/narrow widths");
                         previewController.GetType().GetField("motion", Private)!.SetValue(previewController, null);
-                        previewController.GetType().GetField("activeOutputMode", Private)!.SetValue(previewController, NS2Pro.App.Services.GameOutputMode.Xbox);
                         previewController.GetType().GetField("info", Private)!.SetValue(previewController,
                             new NS2Pro.App.Services.ConnectionInfo(NS2Pro.App.Services.ConnectionPhase.Idle, ""));
-                        previewSettings.OutputMode = savedMode; previewSettings.PreferNativeHaptics = savedPreference;
-                        window.GetType().GetField("wantsEnhanced", Private)!.SetValue(window, true);
+                        previewSettings.PreferNativeHaptics = savedPreference;
+                        layoutSettings.PreferNativeHaptics = true;
                         window.GetType().GetMethod("SelectPage", Private)!.Invoke(window, ["overview"]);
                         string diagnostics = await NS2Pro.App.Services.DiagnosticService.CollectAsync(previewSettings, previewController,
                             (NS2Pro.App.Services.EnhancementService)manager, ["设备 AA:BB:CC:DD:EE:FF · " + Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)]);
@@ -221,7 +221,9 @@ internal static class Program
                         modes.SelectedIndex = 1;
                         window.GetType().GetMethod("SelectPage", Private)!.Invoke(window, ["settings"]);
                         window.Content.UpdateLayout();
-                        var usage = panel.Children.OfType<Microsoft.UI.Xaml.Controls.Border>().Single();
+                        var advanced = panel.Children.OfType<Microsoft.UI.Xaml.Controls.Expander>().Last();
+                        advanced.IsExpanded = true; window.Content.UpdateLayout();
+                        var usage = ((Microsoft.UI.Xaml.Controls.StackPanel)advanced.Content).Children.OfType<Microsoft.UI.Xaml.Controls.Border>().Single();
                         var copy = string.Join("\n", Descendants(usage).OfType<Microsoft.UI.Xaml.Controls.TextBlock>().Select(x => x.Text));
                         if (panel.Visibility != Visibility.Visible || !copy.Contains("Xbox／ABXY") || !copy.Contains("暂无法统一替换") || copy.Contains("声音") || copy.Contains("麦克风"))
                             throw new Exception("Enhanced mode must retain PS-icon guidance without obsolete audio reminders");
@@ -238,34 +240,33 @@ internal static class Program
                         var overviewLive = PageLive("overview");
                         var overviewNotice = (Microsoft.UI.Xaml.Controls.Border)overviewLive.GetType().GetField("enhancedUsageNotice")!.GetValue(overviewLive)!;
                         var refreshOverview = window.GetType().GetMethod("UpdateOverviewModeHint", Private)!;
-                        previewSettings.OutputMode = NS2Pro.App.Services.GameOutputMode.DualSenseExperimental;
+                        previewSettings.PreferNativeHaptics = true;
                         refreshOverview.Invoke(window, null); window.Content.UpdateLayout(); await Task.Delay(100);
                         var overviewCopy = string.Join("\n", Descendants(overviewNotice).OfType<Microsoft.UI.Xaml.Controls.TextBlock>().Select(x => x.Text));
                         if (overviewNotice.Visibility != Visibility.Visible || !overviewCopy.Contains("PS 图标") || !overviewCopy.Contains("启用实验增强后") || overviewCopy.Contains("声音") || overviewCopy.Contains("麦克风"))
                             throw new Exception("Active enhanced output lacks its overview reminder");
                         if (Environment.GetCommandLineArgs().Contains("--capture-enhancement")) await Capture((FrameworkElement)window.Content, "enhancement-overview.png");
-                        previewSettings.OutputMode = NS2Pro.App.Services.GameOutputMode.Xbox; previewSettings.PreferNativeHaptics = false;
+                        previewSettings.PreferNativeHaptics = false;
                         refreshOverview.Invoke(window, null);
-                        window.GetType().GetField("wantsEnhanced", Private)!.SetValue(window, false);
+                        layoutSettings.PreferNativeHaptics = false;
                         window.GetType().GetField("lastEnhancementStatus", Private)!.SetValue(window, null); refresh.Invoke(window, null);
                         if (overviewNotice.Visibility != Visibility.Collapsed || panel.Visibility != Visibility.Collapsed)
                             throw new Exception("Common output retains irrelevant enhanced-mode warnings");
                         Passed.Add("Compact guidance follows the actual output mode, common mode hides it, and narrow text wraps without clipping");
                         previewSettings.PreferNativeHaptics = true;
-                        previewController.GetType().GetField("activeOutputMode", Private)!.SetValue(previewController, NS2Pro.App.Services.GameOutputMode.Xbox);
                         previewController.GetType().GetField("info", Private)!.SetValue(previewController,
-                            new NS2Pro.App.Services.ConnectionInfo(NS2Pro.App.Services.ConnectionPhase.Searching, "本次使用通用兼容"));
+                            new NS2Pro.App.Services.ConnectionInfo(NS2Pro.App.Services.ConnectionPhase.Searching, "本次使用通用兼容") { Output = NS2Pro.App.Services.GameOutputMode.Xbox });
                         refreshOverview.Invoke(window, null);
                         if (overviewNotice.Visibility != Visibility.Collapsed || !previewSettings.PreferNativeHaptics)
                             throw new Exception("Fallback either shows the wrong actual output or overwrites preference");
                         previewController.GetType().GetField("info", Private)!.SetValue(previewController, new NS2Pro.App.Services.ConnectionInfo(NS2Pro.App.Services.ConnectionPhase.Idle, ""));
                         var guide = window.GetType().GetField("connectionGuide", Private)!.GetValue(window)!;
-                        guide.GetType().GetMethod("Update")!.Invoke(guide, [previewController.Info, null]);
+                        guide.GetType().GetMethod("Update")!.Invoke(guide, null);
                         if (!((Microsoft.UI.Xaml.Controls.TextBlock)guide.GetType().GetField("outputHelp", Private)!.GetValue(guide)!).Text.Contains("DualSense"))
                             throw new Exception("Guide still labels enhanced output as Xbox");
                         previewSettings.PreferNativeHaptics = false;
                         Passed.Add("Fallback displays the effective output while keeping preference; the guide describes the selected DualSense mode accurately");
-                        window.GetType().GetField("wantsEnhanced", Private)!.SetValue(window, true);
+                        layoutSettings.PreferNativeHaptics = true;
                         window.GetType().GetField("lastEnhancementStatus", Private)!.SetValue(window, null); refresh.Invoke(window, null);
                         previewSettings.ManageHapticBackend = true;
                         foreach (var phase in Enum.GetValues<NS2Pro.App.Services.EnhancementPhase>()) {
@@ -316,10 +317,10 @@ internal static class Program
                         previewController.GetType().GetField("info", Private)!.SetValue(previewController, new NS2Pro.App.Services.ConnectionInfo(NS2Pro.App.Services.ConnectionPhase.Idle, ""));
                         window.GetType().GetField("lastEnhancementStatus", Private)!.SetValue(window, null); refresh.Invoke(window, null);
                         Passed.Add("Automatic toggle on/off agrees with ownership, saved settings and manual port; busy/connecting changes revert consistently");
-                        previewSettings.OutputMode = NS2Pro.App.Services.GameOutputMode.DualSenseExperimental;
+                        previewSettings.PreferNativeHaptics = true;
                         setState.Invoke(manager, [NS2Pro.App.Services.EnhancementPhase.Ready, "已就绪", 0d, ""]);
                         await ((Task)window.GetType().GetMethod("ChangeBackendSettingsAsync", Private)!.Invoke(window, [false, 4567, false])!).WaitAsync(TimeSpan.FromSeconds(5));
-                        if (previewSettings.OutputMode != NS2Pro.App.Services.GameOutputMode.Xbox || ((NS2Pro.App.Services.EnhancementService)manager).Status.Ready || !Equals(primary.Content, "检测已有后端"))
+                        if (!previewSettings.PreferNativeHaptics || ((NS2Pro.App.Services.EnhancementService)manager).Status.Ready || !Equals(primary.Content, "检测已有后端"))
                             throw new Exception("Changing backend ownership/port retains stale readiness");
                         await ((Task)window.GetType().GetMethod("ChangeBackendSettingsAsync", Private)!.Invoke(window, [true, 3242, false])!).WaitAsync(TimeSpan.FromSeconds(5));
                         Passed.Add("Managed action, backend-only install, driver failure details and changed-port readiness follow distinct paths");
@@ -346,31 +347,20 @@ internal static class Program
                         textSource.Text = "已连接";
                         if (paragraph.Inlines.Count != 1 || paragraph.Inlines[0] is not Microsoft.UI.Xaml.Documents.Run) throw new Exception("Stale inline hint after state changed");
                         Passed.Add("SYNC shares the surrounding text baseline, with a joined hint; ordinary status has no stale hint");
-                        var appSettings = (NS2Pro.App.Services.AppSettings)window.GetType().GetField("settings", Private)!.GetValue(window)!;
-                        appSettings.OutputMode = NS2Pro.App.Services.GameOutputMode.Xbox;
-                        appSettings.PreferNativeHaptics = true;
-                        window.GetType().GetField("wantsEnhanced", Private)!.SetValue(window, true);
-                        setState.Invoke(manager, [NS2Pro.App.Services.EnhancementPhase.Error, "增强不可用", 0d, ""]);
-                        window.GetType().GetMethod("SelectPage", Private)!.Invoke(window, ["overview"]);
-                        await ((Task)window.GetType().GetMethod("BeginConnectionAsync", Private)!.Invoke(window, null)!).WaitAsync(TimeSpan.FromSeconds(15));
-                        if (manager.GetType().GetProperty("Status")!.GetValue(manager) is not NS2Pro.App.Services.EnhancementStatus attempted ||
-                            attempted.Phase != NS2Pro.App.Services.EnhancementPhase.Error ||
-                            !Equals(window.GetType().GetField("selectedPage", Private)!.GetValue(window), "overview"))
-                            throw new Exception("Pending enhancement setup interrupted the default connection");
-                        if (appSettings.OutputMode != NS2Pro.App.Services.GameOutputMode.Xbox) throw new Exception("Default output silently changed");
-                        Passed.Add("Unavailable optional enhancement never redirects or blocks the default Xbox connection (hardware isolated by preview)");
+                        await CheckConnectionWorkflowAsync(window, previewController, previewSettings, (NS2Pro.App.Controls.ConnectionGuideView)guide);
                         var showUpdate = window.GetType().GetMethod("ShowUpdateResult", Private)!;
-                        showUpdate.Invoke(window, [new NS2Pro.App.Services.UpdateCheckResult(NS2Pro.App.Services.UpdateCheckState.Available, "0.8.0")]);
+                        showUpdate.Invoke(window, [new NS2Pro.App.Services.UpdateCheckResult(NS2Pro.App.Services.UpdateCheckState.Available, "1.1.0")]);
                         window.Content.UpdateLayout();
                         var notice = (Microsoft.UI.Xaml.Controls.InfoBar)window.GetType().GetField("updateNotice", Private)!.GetValue(window)!;
-                        if (!notice.IsOpen || notice.Visibility != Visibility.Visible || notice.Title != "发现新版本 v0.8.0") throw new Exception("Update banner did not open");
+                        if (!notice.IsOpen || notice.Visibility != Visibility.Visible || notice.Title != "发现新版本 v1.1.0") throw new Exception("Update banner did not open");
                         var link = (Microsoft.UI.Xaml.Controls.HyperlinkButton)notice.ActionButton;
                         if (link.NavigateUri.AbsoluteUri != NS2Pro.App.Services.UpdateService.ReleasesUrl) throw new Exception("Unexpected update destination");
                         Passed.Add("New-version notice opens with the fixed Release download link");
+                        await CheckWindowsAsync(window, previewController, previewSettings, (NS2Pro.App.Controls.ConnectionGuideView)guide);
                         notice.IsOpen = false;
                         if (notice.Visibility != Visibility.Collapsed) throw new Exception("Dismissed update notice reserves layout space");
-                        showUpdate.Invoke(window, [new NS2Pro.App.Services.UpdateCheckResult(NS2Pro.App.Services.UpdateCheckState.Available, "0.8.0")]);
-                        showUpdate.Invoke(window, [new NS2Pro.App.Services.UpdateCheckResult(NS2Pro.App.Services.UpdateCheckState.Current, "0.7.0")]);
+                        showUpdate.Invoke(window, [new NS2Pro.App.Services.UpdateCheckResult(NS2Pro.App.Services.UpdateCheckState.Available, "1.1.0")]);
+                        showUpdate.Invoke(window, [new NS2Pro.App.Services.UpdateCheckResult(NS2Pro.App.Services.UpdateCheckState.Current, "1.0.0")]);
                         if (notice.IsOpen || notice.Visibility != Visibility.Collapsed) throw new Exception("Withdrawn update leaves a stale banner");
                         Passed.Add("Update notice dismisses and clears if the current version needs no update");
                         var modules = Process.GetCurrentProcess().Modules.Cast<ProcessModule>().ToArray();

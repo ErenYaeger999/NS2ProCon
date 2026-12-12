@@ -11,6 +11,26 @@ public sealed partial class MainWindow
 {
     private const string ContactEmail = "945558278@qq.com";
 
+    private bool? compactSidebar;
+    private void UpdateSidebar(FrameworkElement brand, bool compact)
+    {
+        if (compactSidebar == compact) return;
+        compactSidebar = compact;
+        navigation.PaneDisplayMode = compact ? NavigationViewPaneDisplayMode.LeftCompact : NavigationViewPaneDisplayMode.Left;
+        navigation.IsPaneToggleButtonVisible = compact;
+        navigation.IsPaneOpen = !compact;
+        brand.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+        foreach (var item in navigation.MenuItems.Concat(navigation.FooterMenuItems)) {
+            if (item is NavigationViewItemHeader header) header.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+            if (item is not NavigationViewItem entry) continue;
+            entry.Margin = compact ? new(0, 3, 0, 3) : new(8, 3, 8, 3);
+            if (entry.Content is string label) {
+                AutomationProperties.SetName(entry, label);
+                if (ToolTipService.GetToolTip(entry) is null) ToolTipService.SetToolTip(entry, label);
+            }
+        }
+    }
+
     private void ConfigureSidebarFooter()
     {
         // Keep occasional help beside contact; the guide remains a selectable navigation page.

@@ -6,10 +6,12 @@ using System.Text.Json;
 
 namespace NS2Pro.App.Services;
 
-public sealed record EnvironmentItem(string Name, bool Ready, string Detail);
+public sealed record EnvironmentItem(string Name, bool Ready, string Detail, ConnectionRemedy Remedy = ConnectionRemedy.None);
 public sealed record EnvironmentReport(EnvironmentItem System, EnvironmentItem Bluetooth, EnvironmentItem Driver)
 {
-    public bool Ready => System.Ready && Bluetooth.Ready && Driver.Ready;
+    public bool CanConnect(GameOutputMode requested, EnhancementStatus enhanced) =>
+        System.Ready && Bluetooth.Ready && (Driver.Ready || requested == GameOutputMode.DualSenseExperimental &&
+            (enhanced.Ready || enhanced.Phase == EnhancementPhase.Unchecked));
     public IEnumerable<EnvironmentItem> Items => [System, Bluetooth, Driver];
 }
 
@@ -20,14 +22,13 @@ public static class PrerequisiteService
     private static string RestartFile => Path.Combine(AppSettings.DataDirectory, "vigem-restart.json");
     public static bool RestartRequired => RebootRequirement.IsPending(RestartFile);
 
-    public static async Task<EnvironmentReport> CheckAsync(GameOutputMode mode = GameOutputMode.Xbox, CancellationToken token = default)
+    public static async Task<EnvironmentReport> CheckAsync(CancellationToken token = default)
     {
         var version = Environment.OSVersion.Version;
         var issue = SystemRequirements.GetIssue(version, RuntimeInformation.OSArchitecture);
         var system = new EnvironmentItem("Windows", issue is null, issue ?? $"Windows {(version.Build >= 22000 ? "11" : "10")} · x64 · {version.Build}");
         var bluetoothTask = CheckBluetoothAsync(token);
-        var driverTask = mode == GameOutputMode.Xbox ? CheckCommonDriverAsync(token) : Task.FromResult(
-            new EnvironmentItem("增强游戏输出", true, "增强组件将在连接时检测；未就绪时尝试通用兼容。可到游戏模式查看组件状态。"));
+        var driverTask = CheckCommonDriverAsync(token);
         await Task.WhenAll(bluetoothTask, driverTask);
         return new(system, await bluetoothTask, await driverTask);
     }
@@ -35,13 +36,15 @@ public static class PrerequisiteService
     public static async Task<EnvironmentItem> CheckCommonDriverAsync(CancellationToken token = default)
     {
         if (Installing) return new("游戏手柄驱动", false, "官方驱动正在安装，请等待完成。");
-        if (RestartRequired) return new("游戏手柄驱动", false, "驱动安装已完成，请重启电脑后连接，无需重复安装。");
+        if (RestartRequired) return new("游戏手柄驱动", false, "驱动安装已完成，请重启电脑后连接，无需重复安装。", ConnectionRemedy.Restart);
+        string warning = RebootRequirement.LastWarning(RestartFile) is { } note ? note + " " : "";
         try {
             await AsyncDeadline.WaitAsync(Task.Run(() => { VirtualGamepad.EnsureDriverAvailable(); return true; }), TimeSpan.FromSeconds(8), token);
-            return new("游戏手柄驱动", true, "ViGEmBus 已就绪");
+            return new("游戏手柄驱动", true, warning + "ViGEmBus 已就绪");
         } catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
-        catch (DllNotFoundException) { return new("游戏手柄驱动", false, "程序文件不完整，请重新运行完整安装包。"); }
-        catch (Exception error) { return new("游戏手柄驱动", false, error.Message); }
+        catch (MissingDriverException error) { return new("游戏手柄驱动", false, warning + error.Message, ConnectionRemedy.Driver); }
+        catch (DllNotFoundException) { return new("游戏手柄驱动", false, "程序文件不完整，请重新运行完整安装包。", ConnectionRemedy.Diagnostics); }
+        catch (Exception error) { return new("游戏手柄驱动", false, warning + error.Message, ConnectionRemedy.Diagnostics); }
     }
     private static async Task<EnvironmentItem> CheckBluetoothAsync(CancellationToken token)
     {
@@ -49,7 +52,7 @@ public static class PrerequisiteService
             var detail = await ControllerService.CheckBluetoothAsync(token: token);
             return new("蓝牙", true, detail);
         } catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
-        catch (Exception error) { return new("蓝牙", false, error is TimeoutException ? "蓝牙检查超时，请稍后重新检查。" : error.Message); }
+        catch (Exception error) { return new("蓝牙", false, error is TimeoutException ? "蓝牙检查超时，请稍后重新检查。" : error.Message, ConnectionRemedy.Bluetooth); }
     }
 
     public static async Task<string> InstallDriverAsync()

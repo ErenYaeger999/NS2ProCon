@@ -1,5 +1,6 @@
 param([string]$OutputDirectory = '', [switch]$SkipPackaging)
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'release-files.ps1')
 $ns2Root = Split-Path -Parent $PSScriptRoot
 $ns2SourceCommit = (& git -C $ns2Root rev-parse HEAD).Trim()
 if ($LASTEXITCODE -ne 0) { throw 'A Git checkout is required to identify release sources' }
@@ -13,6 +14,10 @@ if (-not $ns2Name) { throw 'AppDisplayName is required' }
 if (-not $OutputDirectory) { $OutputDirectory = "artifacts\NS2Pro-v$ns2Version-release" }
 $ns2Publish = if ([IO.Path]::IsPathRooted($OutputDirectory)) { $OutputDirectory } else { Join-Path $ns2Root $OutputDirectory }
 $ns2Publish = [IO.Path]::GetFullPath($ns2Publish)
+$ns2ReleaseFolder = Join-Path $ns2Root 'artifacts\release'
+$ns2ReportFolder = if ($SkipPackaging) { Join-Path (Join-Path $ns2Root 'artifacts\checks') (Split-Path -Leaf $ns2Publish) } else { $ns2ReleaseFolder }
+Assert-EmptyReleaseDirectory $ns2Publish
+Assert-OutsideReleaseDirectory $ns2Publish $ns2ReportFolder
 $ns2Dotnet = Join-Path $ns2Root '.tools\dotnet\dotnet.exe'
 if (-not (Test-Path -LiteralPath $ns2Dotnet)) { $ns2Dotnet = (Get-Command dotnet -ErrorAction Stop).Source }
 $ns2Downloads = Join-Path $ns2Root '.tools\downloads'
@@ -27,7 +32,7 @@ function Assert-Signer($Path, $Expected) {
     if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notlike "*$Expected*") { throw "Vendor signature did not validate: $Path" }
 }
 
-& (Join-Path $PSScriptRoot 'build.ps1') -Publish -OutputDirectory $ns2Publish
+& (Join-Path $PSScriptRoot 'build.ps1') -Publish -OutputDirectory $ns2Publish -SkipShortcutUpdate
 $ns2Prerequisites = Get-Content -LiteralPath (Join-Path $ns2Root 'installer\prerequisites.json') -Raw | ConvertFrom-Json
 $ns2PrereqFolder = Join-Path $ns2Publish 'Prerequisites'
 New-Item -ItemType Directory -Path $ns2PrereqFolder -Force | Out-Null
@@ -85,9 +90,6 @@ foreach ($ns2ImplicitPackage in $ns2ImplicitPackages | Select-Object -Unique) {
     Get-ChildItem -LiteralPath $ns2Source -File | Where-Object { $_.Name -match '^(license|notice|third.party)' } | Copy-Item -Destination $ns2Destination -Force
     Get-ChildItem -LiteralPath $ns2Source -Filter '*.nuspec' | Copy-Item -Destination $ns2Destination -Force
 }
-Get-ChildItem -LiteralPath $ns2Publish -File | Where-Object { $_.Extension -eq '.pdb' } | ForEach-Object {
-    throw "Release contains development symbols: $($_.Name). Publish into a fresh directory."
-}
 
 if (-not $SkipPackaging) {
     $ns2Tool = Get-Content -LiteralPath (Join-Path $ns2Root 'installer\toolchain.json') -Raw | ConvertFrom-Json
@@ -104,14 +106,10 @@ if (-not $SkipPackaging) {
     Copy-Item -LiteralPath (Join-Path $ns2CompilerFolder 'tools\License.txt') -Destination (Join-Path $ns2LicenseFolder 'InnoSetup.txt') -Force
 }
 
-$ns2Inventory = Get-ChildItem -LiteralPath $ns2Publish -Recurse -File | Where-Object { $_.Name -ne 'release-manifest.json' } | ForEach-Object {
-    [pscustomobject]@{ Path = [IO.Path]::GetRelativePath($ns2Publish, $_.FullName).Replace('\', '/'); Size = $_.Length; Sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash }
-}
+$ns2Inventory = @(Get-ReleaseInventory $ns2Publish)
 if ((& git -C $ns2Root rev-parse HEAD).Trim() -ne $ns2SourceCommit -or
     (-not $SkipPackaging -and [bool](& git -C $ns2Root status --porcelain))) { throw 'Sources changed during release build; rebuild from the reviewed commit' }
 [pscustomobject]@{ Version = $ns2Version; SourceCommit = $ns2SourceCommit; WorkingTreeDirty = $ns2DirtySource; Architecture = 'x64'; MinimumWindowsBuild = 19041; Files = @($ns2Inventory) } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $ns2Publish 'release-manifest.json') -Encoding utf8
-$ns2ReleaseFolder = Join-Path $ns2Root 'artifacts\release'
-$ns2ReportFolder = if ($SkipPackaging) { Join-Path (Join-Path $ns2Root 'artifacts\checks') (Split-Path -Leaf $ns2Publish) } else { $ns2ReleaseFolder }
 & (Join-Path $PSScriptRoot 'check-release.ps1') -PublishDirectory $ns2Publish -ReportDirectory $ns2ReportFolder
 $ns2Python = Join-Path $ns2Root '.venv\Scripts\python.exe'
 if (-not (Test-Path -LiteralPath $ns2Python)) { $ns2Python = (Get-Command python -ErrorAction Stop).Source }
@@ -123,10 +121,12 @@ if ($SkipPackaging) {
     Write-Output "Payload prepared and checked: $ns2Publish (no installer or ZIP generated)."
     return
 }
+Assert-ReleaseInventory $ns2Publish $ns2Inventory
 & $ns2Compiler '/Q' "/DPublishDir=$ns2Publish" "/DAppVersion=$ns2Version" "/DAppDisplayName=$ns2Name" (Join-Path $ns2Root 'installer\NS2Pro.iss')
 if ($LASTEXITCODE -ne 0) { throw 'Installer compilation failed' }
 $ns2Zip = Join-Path $ns2ReleaseFolder "NS2Pro-$ns2Version-win-x64-portable.zip"
-Compress-Archive -Path (Join-Path $ns2Publish '*') -DestinationPath $ns2Zip -CompressionLevel Optimal -Force
+Assert-ReleaseInventory $ns2Publish $ns2Inventory
+Compress-Archive -LiteralPath (Get-ChildItem -LiteralPath $ns2Publish -Force).FullName -DestinationPath $ns2Zip -CompressionLevel Optimal -Force
 $ns2Setup = Join-Path $ns2ReleaseFolder "NS2Pro-$ns2Version-win-x64-setup.exe"
 $ns2Outputs = @($ns2Setup, $ns2Zip) | ForEach-Object { [pscustomobject]@{ File = Split-Path -Leaf $_; Sha256 = (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash } }
 $ns2Outputs | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $ns2ReleaseFolder "NS2Pro-$ns2Version-checksums.json") -Encoding utf8

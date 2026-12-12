@@ -1,12 +1,56 @@
 """Regression checks for recorded Pro reports and Nintendo advertising formats."""
 
+import asyncio
+import json
+import tempfile
 import unittest
+from argparse import Namespace
+from contextlib import redirect_stdout
+from io import StringIO
+from pathlib import Path
+from unittest.mock import patch
 
+import pc_bridge
 from pc_bridge import decode_report, parse_calibration, unpack_stick
 from scan_controller import decode_pro_advertisement
 
 
 class ProtocolTests(unittest.TestCase):
+    def test_bridge_check_without_driver_or_bluetooth(self):
+        with tempfile.TemporaryDirectory() as folder:
+            # An import would connect to ViGEmBus. The preflight must only locate the package.
+            fake = Path(folder)
+            pins = (pc_bridge.ROOT / "requirements.lock.txt").read_text(encoding="utf-8").splitlines()
+            for pin in [*pins, "vgamepad==0.1.0"]:
+                name, version = pin.split("==")
+                info = fake / f"{name.replace('-', '_')}-{version}.dist-info"
+                info.mkdir()
+                (info / "METADATA").write_text(f"Name: {name}\nVersion: {version}\n", encoding="utf-8")
+            for name in ("vgamepad", "bleak"):
+                (fake / f"{name}.py").write_text('raise AssertionError("driver access")', encoding="utf-8")
+            with patch.object(pc_bridge.sys, "path", [folder, *pc_bridge.sys.path]), \
+                    redirect_stdout(StringIO()) as output:
+                asyncio.run(pc_bridge.main(Namespace(check=True)))
+        self.assertIn("PASS", output.getvalue())
+
+    def test_missing_optional_bridge_dependency_is_actionable(self):
+        def missing(name):
+            if name == "vgamepad":
+                raise pc_bridge.metadata.PackageNotFoundError(name)
+            return "unavailable"
+
+        with patch.object(pc_bridge.metadata, "version", side_effect=missing):
+            with self.assertRaises(SystemExit) as failure:
+                asyncio.run(pc_bridge.main(Namespace(check=True)))
+        self.assertIn("Missing vgamepad==0.1.0", str(failure.exception))
+        self.assertIn("requirements-bridge.txt", str(failure.exception))
+
+    def test_bridge_stats_create_parent_directories(self):
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / "new" / "nested" / "session.json"
+            pc_bridge.write_stats(target, {"reports": 12})
+            self.assertEqual(json.loads(target.read_text(encoding="utf-8")), {"reports": 12})
+
     def test_recorded_pro_report_offsets(self):
         # Captured from this controller over BLE, characteristic for report 0x09.
         report = bytes.fromhex("0310000000d27788ba888230")

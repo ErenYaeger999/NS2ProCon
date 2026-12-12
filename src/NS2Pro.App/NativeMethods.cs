@@ -26,7 +26,7 @@ internal sealed class TrayIcon : IDisposable
     private readonly SubclassProc procedure;
     private readonly Action show, exit, connect, disconnect;
     private readonly uint taskbarCreated;
-    private ConnectionPhase phase = ConnectionPhase.Idle;
+    private ConnectionInfo connection = new(ConnectionPhase.Idle, "");
     private string tip = App.WindowTitle + " · 未连接 · 右键连接手柄";
     private bool disposed;
     public TrayIcon(IntPtr window, Action show, Action exit, Action connect, Action disconnect)
@@ -59,17 +59,18 @@ internal sealed class TrayIcon : IDisposable
         _ = Shell_NotifyIcon(4, ref data);
         return true;
     }
-    public void Update(ConnectionPhase next)
+    public void Update(ConnectionInfo next)
     {
-        if (disposed || phase == next) return;
-        phase = next;
+        if (disposed || connection.Phase == next.Phase && connection.Remedy == next.Remedy && connection.Output == next.Output) return;
+        connection = next;
+        var phase = next.Phase;
         string state = phase switch {
-            ConnectionPhase.Connected => "已连接到 PC",
+            ConnectionPhase.Connected => next.Output == GameOutputMode.DualSenseExperimental ? "已连接 · DualSense" : "已连接 · Xbox",
             ConnectionPhase.WaitingForInput => "蓝牙已连接 · 等待手柄输入",
             ConnectionPhase.Searching => "请长按手柄顶部充电口旁的小键",
             ConnectionPhase.Preparing or ConnectionPhase.Connecting => "正在连接手柄",
             ConnectionPhase.Stopping => "正在断开",
-            ConnectionPhase.Error => "连接未完成 · 右键重试",
+            ConnectionPhase.Error => "连接未完成 · 右键" + next.ActionText,
             _ => "未连接 · 右键连接手柄"
         };
         tip = App.WindowTitle + " · " + state;
@@ -92,7 +93,7 @@ internal sealed class TrayIcon : IDisposable
                 uint command;
                 try {
                     AppendMenu(menu, 0, 1, "打开 " + AppIdentity.DisplayName);
-                    var state = new ConnectionInfo(phase, "");
+                    var state = connection; var phase = state.Phase;
                     bool active = state.CanStop;
                     string label = phase == ConnectionPhase.Idle ? "连接手柄（长按顶部充电口旁的小键）" : state.ActionText;
                     AppendMenu(menu, AppSettings.IsPreview || phase == ConnectionPhase.Stopping ? 1u : 0u, active ? 4u : 3u, label);

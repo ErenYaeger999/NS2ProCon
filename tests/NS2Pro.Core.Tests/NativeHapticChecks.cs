@@ -48,7 +48,58 @@ internal static class NativeHapticChecks
         Check(processor.Process(Enumerable.Repeat((byte)127, 64).ToArray()).IsSilent, "DC bias is not converted to vibration");
         Check(Reject(() => processor.Process(new byte[63])), "partial audio samples are rejected");
         var invalid = AppSettings.FromJson("{\"OutputMode\":99,\"ViiperPort\":1}");
-        Check(invalid.OutputMode == GameOutputMode.Xbox && invalid.ViiperPort == 1024, "malformed settings cannot enable the experimental output");
+        Check(invalid.RequestedOutput == GameOutputMode.Xbox && invalid.ViiperPort == 1024, "malformed settings cannot enable the experimental output");
+
+        var a = new XboxReport { Buttons = 0x1000 };
+        var b = new XboxReport { Buttons = 0x2000 };
+        var buffered = new DualSenseInputBuffer();
+        long tick = Stopwatch.Frequency;
+        buffered.Update(a, 1, tick);
+        buffered.Update(default, 2, tick);
+        Check(buffered.Take(tick + Stopwatch.Frequency).Report.Buttons == 0 && !buffered.HasPending && buffered.Discarded == 2,
+            "a stalled backend never replays expired taps");
+        for (int i = 0; i < 50; i++) buffered.Update(i % 2 == 0 ? a : b, i + 1, tick);
+        int retained = 0;
+        while (buffered.HasPending) { buffered.Take(tick); retained++; }
+        Check(retained == DualSenseInputBuffer.Capacity && buffered.Take(tick).Report.Buttons == b.Buttons &&
+            buffered.Discarded == 2 + 50 - retained,
+            "overflow retains only a bounded recent history and settles on the live state");
+        buffered.Update(a, 51, tick);
+        buffered.Update(new() { Buttons = a.Buttons, LeftY = 999 }, 52, tick);
+        Check(buffered.Take(tick).Report.LeftY == 999 && !buffered.HasPending, "held keys coalesce and use the latest axes");
+
+        var burst = new DualSenseInputBuffer();
+        XboxReport[] chord = [a, default, a, new() { Buttons = 0x1001, LeftTrigger = 255 },
+            new() { Buttons = 0x1001, RightTrigger = 255 }, default];
+        foreach (var state in chord) burst.Update(state, tick, tick);
+        Check(chord.All(expected => burst.Take(tick + Stopwatch.Frequency / 50).Report.Equals(expected)) && !burst.HasPending,
+            "a 20 ms backlog preserves a double tap, D-pad chord and both digital trigger transitions");
+
+        foreach (bool reset in new[] { false, true }) {
+            using var stream = new HeldStream();
+            // No socket is connected. Port zero rejects cleanup commands before any connect.
+            using (var pad = new ViiperGamepad(0, 0, new TcpClient(), stream)) {
+                await stream.Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
+                pad.Update(a, 1);
+                pad.Update(default, 2);
+                if (reset) {
+                    pad.UpdateMotion(new(new(10, 0, 0), new(0, 1, 0), Stopwatch.GetTimestamp()));
+                    pad.Reset();
+                    pad.Update(b, 3);
+                }
+                stream.Resume.TrySetResult();
+                await HapticChecks.Until(() => stream.Packets.Count >= 3);
+                var packets = stream.Packets.ToArray();
+                if (reset) {
+                    Check(packets[1] == (0, 0, 0) && packets[2] == (0x40, 0, 0),
+                        "reset clears queued taps and gyro and forces neutral before newer input");
+                } else {
+                    Check(packets[1] == (0x20, 0, 0) && packets[2] == (0, 0, 0),
+                        "the actual wire writer transmits both edges of a tap during a blocked write");
+                }
+            }
+            Check(stream.Packets.Last() == (0, 0, 0), "dispose flushes neutral before removing the virtual bus");
+        }
 
         var requests = new ConcurrentQueue<string>();
         var allowFeedback = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -206,4 +257,21 @@ internal static class NativeHapticChecks
         return passed;
     }
     private sealed class NonPumpingContext : SynchronizationContext { public override void Post(SendOrPostCallback callback, object? state) { } }
+    private sealed class HeldStream : MemoryStream
+    {
+        public readonly ConcurrentQueue<(int Buttons, int Dpad, int Gyro)> Packets = new();
+        public readonly TaskCompletionSource Started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public readonly TaskCompletionSource Resume = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+            return 0;
+        }
+        public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            var body = buffer.Span[DualSenseWire.HeaderSize..];
+            Packets.Enqueue((BinaryPrimitives.ReadInt32LittleEndian(body[4..]), body[8], BinaryPrimitives.ReadInt16LittleEndian(body[21..])));
+            if (Started.TrySetResult()) await Resume.Task.WaitAsync(cancellationToken);
+        }
+    }
 }

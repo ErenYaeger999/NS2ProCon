@@ -83,14 +83,25 @@ public sealed partial class MainWindow
 
     private void UpdateMotionUi()
     {
-        bool enhanced = CurrentOutputMode == GameOutputMode.DualSenseExperimental;
-        if (motionSettings is not null) motionSettings.Visibility = wantsEnhanced ? Visibility.Visible : Visibility.Collapsed;
+        UpdateMotionOptions(); UpdateMotionTest();
+    }
+
+    private void UpdateMotionOptions()
+    {
+        if (motionSettings is not null) motionSettings.Visibility = WantsEnhanced ? Visibility.Visible : Visibility.Collapsed;
         if (motionToggle is not null) motionToggle.IsEnabled = !controller.Info.IsActive && !AppSettings.IsPreview;
         if (motionSettingHint is not null) motionSettingHint.Text = controller.Info.IsActive ?
             "请先断开 PC 连接，再调整体感开关。" : "首次使用建议到「手柄测试」静置校准。";
+    }
+
+    private void UpdateMotionTest()
+    {
         if (motionMessage is null) return;
-        var state = enhanced && settings.DualSenseMotionEnabled ? controller.Motion : null;
-        motionMessage.Text = !enhanced ? "体感通过 DualSense 输出，请在设置中选择原生触觉增强后连接。" :
+        bool enhanced = CurrentOutputMode == GameOutputMode.DualSenseExperimental;
+        var state = enhanced && settings.DualSenseMotionEnabled && controller.Info.Phase == ConnectionPhase.Connected ? controller.Motion : null;
+        motionMessage.Text = controller.Presentation.Fallback ? "本次使用通用输出。断开后可在设置中重新检测增强模式。" :
+            controller.Info.Phase == ConnectionPhase.WaitingForInput ? "等待输入恢复。请操作按键或摇杆，必要时断开并重新连接。" :
+            !enhanced ? "体感通过 DualSense 输出，请在设置中选择原生触觉增强后连接。" :
             !settings.DualSenseMotionEnabled ? "体感输入已关闭，可在设置中开启后重新连接。" :
             !controller.Info.HasLink ? "用增强模式连接手柄后，转动手柄即可检测。" : state?.Message ?? "正在准备体感输入…";
         motionView!.Update(state?.State);
@@ -98,13 +109,20 @@ public sealed partial class MainWindow
         motionCalibrate.Content = state?.Calibrating == true ? "正在校准…" : "校准体感";
         motionProgress!.Visibility = state?.Calibrating == true ? Visibility.Visible : Visibility.Collapsed;
         motionProgress.Value = state?.Progress ?? 0;
+        var calibration = state switch {
+            { CalibrationSaveFailed: true } => "校准已应用，保存失败。请检查文件权限。",
+            { CalibrationSaving: true } => "校准已应用，正在保存…",
+            { CalibrationSaved: true } => "已保存校准",
+            { Calibrated: true } => "校准已应用，等待保存",
+            _ => "尚未校准"
+        };
         motionMetrics!.Text = state is { Receiving: true } ?
-            $"体感采样 {state.Hertz:F0} Hz · {(state.Calibrated ? "已保存校准" : "尚未校准")}" : "";
+            $"体感采样 {state.Hertz:F0} Hz · {calibration}" : "";
         motionMetrics.Visibility = state?.Receiving == true ? Visibility.Visible : Visibility.Collapsed;
         motionFirstUse!.Visibility = enhanced && settings.DualSenseMotionEnabled && state?.Calibrated != true ? Visibility.Visible : Visibility.Collapsed;
         motionNextStep!.Text = state?.Calibrating == true ? "请保持静止；有晃动会重新等待。" :
             state is { Receiving: true, Calibrated: true } ? "已准备好传递体感。请在游戏／Steam 中开启体感瞄准；游戏不支持时不会自动生效。" :
-            state is { Receiving: true } ? "三轴有响应后，可先静置校准，再到游戏／Steam 开启体感。" : "";
+            state is { Receiving: true } ? "三轴有响应后，可先静置校准，再到游戏／Steam 开启体感。" : state != null ? "转动手柄检查读数，仍无响应时请重新连接或查看诊断。" : "";
         motionNextStep.Visibility = motionNextStep.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         motionSettingsLink!.Visibility = !enhanced || !settings.DualSenseMotionEnabled ? Visibility.Visible : Visibility.Collapsed;
     }

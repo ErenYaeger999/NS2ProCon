@@ -8,4 +8,8 @@ public interface IGameOutput : IDisposable
     event Action<byte, byte>? RumbleChanged;
     event Action<long>? InputForwarded;
     void Update(XboxReport report, long receivedAt = 0);
+    void UpdateMotion(MotionState? state);
+    // Discard buffered transitions and motion. The next output must be neutral,
+    // even if another real input arrives before the writer can run.
+    void Reset();
 }

@@ -20,7 +20,12 @@ public sealed record MotionReading(uint Sequence, uint DeviceTimestamp, double T
     MotionVector Gyroscope, MotionVector Acceleration);
 public sealed record MotionCalibrationProfile(string Address, MotionVector Bias);
 public sealed record MotionStatus(bool Receiving, bool Calibrating, bool Calibrated, double Progress,
-    string Message, MotionState? State, double Hertz, long Samples);
+    string Message, MotionState? State, double Hertz, long Samples)
+{
+    public bool CalibrationSaved { get; init; }
+    public bool CalibrationSaving { get; init; }
+    public bool CalibrationSaveFailed { get; init; }
+}
 
 /// <summary>NS2 Pro BLE report 0x05 / FD2 facts. Report 0x09 has a different packed IMU format.</summary>
 public static class MotionProtocol
@@ -81,6 +86,8 @@ public sealed class MotionSession(MotionVector? savedBias = null, Func<long>? ti
     private bool calibrating;
     private double progress;
     private MotionVector? completed;
+    private long calibrationVersion, savingVersion, nextSaveAttempt;
+    private int saveFailures;
     private string message = "正在等待体感数据…";
 
     public bool Submit(ReadOnlySpan<byte> packet, long receivedAt)
@@ -121,6 +128,7 @@ public sealed class MotionSession(MotionVector? savedBias = null, Func<long>? ti
                                 ResetWindow(); message = "手柄还在晃动，请放稳后继续…";
                             } else {
                                 bias = mean; completed = mean; calibrated = true; calibrating = false;
+                                calibrationVersion++; saveFailures = 0; nextSaveAttempt = 0;
                                 message = "校准完成 · 已应用本次静止零点";
                             }
                         }
@@ -136,14 +144,37 @@ public sealed class MotionSession(MotionVector? savedBias = null, Func<long>? ti
     {
         lock (gate) {
             if (!MotionProtocol.IsFresh(state, now())) return false;
-            calibrating = true; calibrationStarted = now(); completed = null; ResetWindow();
+            calibrating = true; calibrationStarted = now(); ResetWindow();
             message = "将手柄静置在桌面上，保持约 2 秒…";
             state = state! with { Gyroscope = default };
             return true;
         }
     }
 
-    public MotionVector? TakeCalibration() { lock (gate) { var value = completed; completed = null; return value; } }
+    // Starting another calibration must not discard the last stable result. Keep it
+    // until the writer acknowledges it, or a newer stable result supersedes it.
+    public MotionVector? TakeCalibration(bool force = false)
+    {
+        lock (gate) {
+            if (completed is null || savingVersion != 0 || (!force && (saveFailures >= 3 || now() < nextSaveAttempt))) return null;
+            savingVersion = calibrationVersion;
+            return completed;
+        }
+    }
+
+    public void MarkCalibrationSaved(bool success)
+    {
+        lock (gate) {
+            bool current = savingVersion != 0 && savingVersion == calibrationVersion;
+            savingVersion = 0;
+            if (!current) return;
+            if (success) { completed = null; saveFailures = 0; }
+            else {
+                saveFailures++;
+                nextSaveAttempt = now() + Stopwatch.Frequency * saveFailures;
+            }
+        }
+    }
 
     public MotionState? Output { get { lock (gate) return MotionProtocol.IsFresh(state, now()) ? state : null; } }
 
@@ -157,7 +188,11 @@ public sealed class MotionSession(MotionVector? savedBias = null, Func<long>? ti
                 !receiving ? samples == 0 ? message == "正在等待体感数据…" && Stopwatch.GetElapsedTime(startedAt, now()).TotalSeconds > 3 ?
                     "尚未收到体感数据，按键与震动可继续使用；请断开后重试。" : message : "体感数据暂时中断，请重新连接手柄。" :
                     calibrating || message.StartsWith("校准") ? message : calibrated ? "六轴已就绪 · 由游戏或 Steam 使用" : "六轴已就绪 · 首次使用建议静置校准",
-                receiving ? state : null, receiving && duration > 0 ? (times.Count - 1) / duration : 0, samples);
+                receiving ? state : null, receiving && duration > 0 ? (times.Count - 1) / duration : 0, samples) {
+                CalibrationSaved = calibrated && completed is null,
+                CalibrationSaving = savingVersion != 0 && savingVersion == calibrationVersion,
+                CalibrationSaveFailed = saveFailures > 0 && savingVersion == 0
+            };
         } }
     }
 

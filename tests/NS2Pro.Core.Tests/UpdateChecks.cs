@@ -20,7 +20,8 @@ internal static class UpdateChecks
             Check(UpdateService.Parse(Release(tag), current).State == UpdateCheckState.Unavailable, "unsupported release tags fail quietly");
         Check(UpdateService.Parse(Release("v2.0.0", prerelease: true), current).State == UpdateCheckState.Unavailable &&
             UpdateService.Parse(Release("v2.0.0", draft: true), current).State == UpdateCheckState.Unavailable, "drafts and prereleases are excluded");
-        foreach (var json in new[] { "[]", "null", "{}", "{\"tag_name\":9,\"draft\":false,\"prerelease\":false}" })
+        foreach (var json in new[] { "[]", "null", "{}", "{\"tag_name\":9,\"draft\":false,\"prerelease\":false}",
+            """{"draft":false,"prerelease":false,"tag_name":"v0.9.1\ud834"}""" })
             Check(UpdateService.Parse(json, current).State == UpdateCheckState.Unavailable, "invalid API schema fails quietly");
         Check(UpdateService.Parse(Release("v0.8.0"), current).LatestVersion == "0.8.0" &&
             UpdateService.ReleasesUrl == "https://github.com/ErenYaeger999/NS2ProCon/releases/latest", "download link remains fixed to the project release page");
@@ -44,6 +45,18 @@ internal static class UpdateChecks
             "anonymous rate limiting falls back to the official release redirect with a diagnostic reason");
         Check(handler.Address == UpdateService.ReleasesUrl && handler.Method == HttpMethod.Head && !handler.HasAuthorization,
             "fallback reads public version headers only, without credentials or installer downloads");
+        static HttpResponseMessage BadCharset(string body) {
+            var content = new StringContent(body);
+            content.Headers.ContentType!.CharSet = "invalidcharset";
+            return new(HttpStatusCode.OK) { Content = content };
+        }
+        int priorFallbacks = handler.PageCalls;
+        handler.Reply = _ => Task.FromResult(BadCharset("\uFEFF" + Release("v0.8.4")));
+        Check((await service.CheckAsync(current)).LatestVersion == "0.8.4" && handler.PageCalls == priorFallbacks,
+            "valid UTF-8 release metadata ignores a broken charset and accepts a leading BOM");
+        handler.Reply = _ => Task.FromResult(BadCharset("{}"));
+        Check((await service.CheckAsync(current)).LatestVersion == "0.8.5" && handler.PageCalls == priorFallbacks + 1,
+            "invalid metadata plus an unsupported charset still reaches the release-page fallback");
         handler.FallbackReply = _ => Task.FromResult(Redirect("https://github.com/ErenYaeger999/NS2ProCon/releases/tag/v0.8.5"));
         Check((await service.CheckAsync(new Version(0, 8, 5))).State == UpdateCheckState.Current,
             "absolute release redirects correctly identify the installed version");

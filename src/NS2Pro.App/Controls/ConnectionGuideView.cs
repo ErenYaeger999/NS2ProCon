@@ -10,145 +10,160 @@ namespace NS2Pro.App.Controls;
 
 public sealed class ConnectionGuideView : UserControl
 {
-    private readonly AppSettings settings;
     private readonly ControllerService controller;
     private EnvironmentReport? report;
-    private readonly StackPanel checks = new() { Spacing = 12, MinHeight = 140 };
-    private readonly TextBlock environmentStatus = Label("正在检查电脑…", 12);
-    private readonly TextBlock connectionStatus = Label("环境就绪后，点击开始连接。", 13);
-    private readonly TextBlock confirmation = Label("收到手柄输入后，这一步会自动完成。", 13);
+    private readonly StackPanel checks = new() { Spacing = 8 };
+    private readonly Expander details = new() { HorizontalAlignment = HorizontalAlignment.Stretch,
+        HorizontalContentAlignment = HorizontalAlignment.Stretch };
+    private readonly TextBlock environmentStatus = Label("正在检查电脑…", 13, true);
+    private readonly TextBlock operation = Label("", 13);
+    private readonly TextBlock connectionStatus = Label("", 14);
     private readonly TextBlock outputHelp = Label("", 13);
-    private readonly TextBlock scanHelp = Label("请保持手柄靠近电脑。无需在 Windows 蓝牙页面里手动配对。", 12);
     private readonly Button refresh = new() { Content = "重新检查" };
-    private readonly Button driver = new() { Content = "安装手柄驱动", Visibility = Visibility.Collapsed };
-    private readonly Button start = new() { Content = "开始连接", Height = 44, IsEnabled = false };
-    private readonly Button stop = new() { Content = "取消连接", Height = 44, Visibility = Visibility.Collapsed };
-    private readonly Button test = new() { Content = "打开手柄测试" };
-    private bool checking, loaded;
-    private DateTimeOffset searchStarted;
-    private ConnectionPhase previousPhase = (ConnectionPhase)(-1);
+    private readonly Button driver = new() { Content = "安装通用驱动" };
+    private readonly Button repair = new() { Content = "检查增强模式" };
+    private readonly Button bluetooth = new() { Content = "打开蓝牙设置" };
+    private readonly Button start = new() { Content = "开始连接", Height = 40, IsEnabled = false };
+    private readonly Button stop = new() { Content = "取消连接", Height = 40 };
+    private readonly Button test = new() { Content = "手柄测试", Height = 40 };
+    private readonly Button sync = SyncHint.LocationButton();
+    private readonly Button discover = new() { Content = "更换手柄" };
+    private bool checking, installing;
+    private Task? environmentCheck;
+    private (EnvironmentReport?, GameOutputMode, EnhancementStatus)? displayed;
     public event Action? InitialCheckCompleted;
+    internal Func<Task<EnvironmentReport>> CheckEnvironment { get; set; } = () => PrerequisiteService.CheckAsync();
 
-    public ConnectionGuideView(AppSettings settings, ControllerService controller, Action openTest, Action openOverview, Func<Task> startConnection)
+    public ConnectionGuideView(ControllerService controller, Action openTest, Action openSettings,
+        Func<Task> startConnection, Func<Task> replaceController)
     {
-        this.settings = settings; this.controller = controller;
-        var content = new StackPanel { Spacing = 20 };
-        var env = new StackPanel { Spacing = 16, Children = { Heading("1", "检查这台电脑"), checks, environmentStatus } };
-        var bluetooth = new Button { Content = "打开蓝牙设置" };
-        bluetooth.Click += async (_, _) => { try { await Launcher.LaunchUriAsync(new Uri("ms-settings:bluetooth")); } catch (Exception e) { environmentStatus.Text = e.Message; } };
-        var tools = new VariableSizedWrapGrid { Orientation = Orientation.Horizontal, MaximumRowsOrColumns = 3, ItemWidth = 160, ItemHeight = 44 };
-        foreach (var button in new[] { refresh, bluetooth, driver }) { button.Margin = new(0, 0, 8, 8); tools.Children.Add(button); }
-        env.Children.Add(tools);
-        content.Children.Add(Card(env));
-
-        var steps = new StackPanel { Spacing = 14, Children = {
-            Heading("2", "用 SYNC 连接 PC"),
-            Label("先拔掉 USB 线，把手柄放在电脑附近。", 14),
-            SyncHint.ForText(Label("点击下方「开始连接」，再长按手柄顶部的 SYNC 小圆键，直到指示灯循环闪烁。", 14)),
-            new Border { Background = Brush(AppPalette.Soft), CornerRadius = new(10), Padding = new(15), Child = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12, Children = {
-                new Border { Width = 36, Height = 36, CornerRadius = new(18), Background = Brush(AppPalette.Accent), Child = new FontIcon { Glyph = "\uE895", FontSize = 18, Foreground = Brush("FFFFFF") } },
-                new StackPanel { Spacing = 2, Children = { SyncHint.ForText(Label("长按顶部 SYNC", 14, true)), SyncHint.ForText(Label("连接 PC 请用 SYNC；回 NS2 前先断开 PC 连接。", 12)) } }
-            } } }, SyncHint.ForText(connectionStatus)
+        this.controller = controller;
+        details.Content = checks; details.Header = environmentStatus;
+        var summary = new Grid { ColumnSpacing = 10 };
+        summary.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
+        summary.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        refresh.VerticalAlignment = VerticalAlignment.Top; refresh.Margin = new(0, 6, 0, 0);
+        Grid.SetColumn(refresh, 1); summary.Children.Add(details); summary.Children.Add(refresh);
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { bluetooth, driver, repair } };
+        actions.SizeChanged += (_, e) => actions.Orientation = e.NewSize.Width < 350 ? Orientation.Vertical : Orientation.Horizontal;
+        var env = new StackPanel { Spacing = 10, Children = { summary, actions, operation } };
+        start.Style = test.Style = (Style)Application.Current.Resources["AccentButtonStyle"];
+        var steps = new StackPanel { Spacing = 12, Children = {
+            Label("无线连接到 PC", 19, true, AppPalette.Text), connectionStatus,
+            new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Children = { start, test, stop, sync } },
+            outputHelp
         } };
-        start.Style = (Style)Application.Current.Resources["AccentButtonStyle"];
-        steps.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12, Children = { start, stop } });
-        steps.Children.Add(SyncHint.ForText(scanHelp));
-        var tips = new StackPanel { Spacing = 9, Children = {
-            SyncHint.ForText(Label("• 请确认 USB 已拔掉，并长按 SYNC，让指示灯循环闪烁。", 12)),
-            Label("• 关闭其他正在接管这只手柄的连接工具，再重新尝试。", 12),
-            Label("• 回到 NS2：先在应用中断开 PC 连接，再按 HOME。", 12)
+        var tips = new StackPanel { Spacing = 10, Children = {
+            Label("保持手柄靠近电脑，关闭正在使用它的其他连接工具。无需在 Windows 中手动配对。", 13),
+            Label("更换时请仅让新手柄广播。收到输入后才会记住新地址。", 13), discover
         } };
-        var discover = new Button { Content = "改为发现新手柄" };
-        discover.Click += async (_, _) => {
-            discover.IsEnabled = false;
-            try {
-                await controller.StopAsync(); settings.LastControllerAddress = ""; settings.Save();
-                scanHelp.Text = "已清除指定地址。现在点击开始连接，再长按需要连接的手柄 SYNC。";
-            } catch (Exception error) { scanHelp.Text = error.Message; }
-            finally { discover.IsEnabled = true; }
+        Content = new StackPanel { Spacing = 14, Children = { env, Card(steps),
+            new Expander { Header = "没有找到手柄？", Content = tips, HorizontalAlignment = HorizontalAlignment.Stretch } } };
+        bluetooth.Click += async (_, _) => {
+            try { if (!await Launcher.LaunchUriAsync(new Uri("ms-settings:bluetooth"))) ShowOperation("请在 Windows 设置中打开蓝牙。"); }
+            catch (Exception e) { ShowOperation(e.Message); }
         };
-        tips.Children.Add(discover);
-        steps.Children.Add(new Expander { Header = "还没找到手柄？", HorizontalAlignment = HorizontalAlignment.Stretch, Content = tips });
-        content.Children.Add(Card(steps));
-        test.Click += (_, _) => openTest();
-        var overview = new Button { Content = "进入总览" }; overview.Click += (_, _) => openOverview();
-        content.Children.Add(Card(new StackPanel { Spacing = 14, Children = {
-            Heading("3", "确认按键和摇杆"), confirmation,
-            outputHelp,
-            new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12, Children = { test, overview } }
-        } }));
-        Content = content;
         refresh.Click += async (_, _) => await RefreshEnvironmentAsync();
-        driver.Click += async (_, _) => {
-            if (controller.Info.IsActive) { environmentStatus.Text = "请先断开手柄，再安装驱动。"; return; }
-            driver.IsEnabled = false;
-            try { environmentStatus.Text = await PrerequisiteService.InstallDriverAsync(); }
-            catch (System.ComponentModel.Win32Exception error) when (error.NativeErrorCode == 1223) { environmentStatus.Text = "已取消安装。需要游戏输出时，可再次安装驱动。"; }
-            catch (Exception error) { environmentStatus.Text = error is FileNotFoundException or DirectoryNotFoundException ? "未找到随包驱动，请重新运行完整安装包。" : error.Message; }
-            finally { driver.IsEnabled = true; }
-        };
+        driver.Click += async (_, _) => await InstallDriverAsync();
+        repair.Click += (_, _) => openSettings();
+        discover.Click += async (_, _) => await replaceController();
         start.Click += async (_, _) => {
-            await RefreshEnvironmentAsync();
-            if (report?.Ready != true) return;
-            try { await startConnection(); }
-            catch (Exception error) { connectionStatus.Text = error.Message; }
+            try { await startConnection(); } catch (Exception error) { ShowOperation(error.Message); }
         };
-        stop.Click += async (_, _) => { try { await controller.StopAsync(); } catch (Exception error) { connectionStatus.Text = error.Message; } };
-        Loaded += async (_, _) => { if (loaded) return; loaded = true; await RefreshEnvironmentAsync(); InitialCheckCompleted?.Invoke(); };
+        test.Click += (_, _) => openTest();
+        stop.Click += async (_, _) => {
+            try { await controller.StopAsync(); } catch (Exception error) { ShowOperation(error.Message); }
+        };
+        ToolTipService.SetToolTip(driver, "安装 ViGEmBus 需要管理员确认，完成后可能需要重启。");
+        Update();
     }
 
-    public async Task RefreshEnvironmentAsync()
+    private void ShowOperation(string message)
     {
-        if (checking) return;
-        checking = true; refresh.IsEnabled = start.IsEnabled = false; environmentStatus.Text = "正在检查电脑…";
+        operation.Text = message;
+        operation.Visibility = string.IsNullOrEmpty(message) ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    internal async Task InstallDriverAsync()
+    {
+        if (installing || controller.Info.IsActive || controller.Presentation.Enhancement.Busy || AppSettings.IsPreview) return;
+        if (environmentCheck is { IsCompleted: false } check) await check;
+        if (installing || controller.Info.IsActive || controller.Presentation.Enhancement.Busy || report?.Driver.Remedy != ConnectionRemedy.Driver) return;
+        installing = true;
+        string message;
         try {
-            report = await PrerequisiteService.CheckAsync(settings.RequestedOutput);
-            checks.Children.Clear();
-            foreach (var item in report.Items) {
-                checks.Children.Add(new StackPanel { Spacing = 3, Children = {
-                    Label((item.Ready ? "✓  " : "○  ") + item.Name, 13, true, item.Ready ? AppPalette.AccentText : "A86C3E"),
-                    Label(item.Detail, 12)
-                } });
-            }
-            environmentStatus.Text = report.Ready ? "基础环境已就绪，可以开始连接。" : "请先处理上方未通过的项目，再点击重新检查。";
-            driver.Visibility = report.Driver.Ready || PrerequisiteService.RestartRequired || PrerequisiteService.Installing ? Visibility.Collapsed : Visibility.Visible;
-        } catch (Exception error) { report = null; environmentStatus.Text = "检查未完成：" + error.Message; }
-        finally { checking = false; refresh.IsEnabled = true; Update(controller.Info, controller.Input); }
+            ShowOperation("正在等待 Windows 驱动安装器…");
+            Update();
+            message = await PrerequisiteService.InstallDriverAsync();
+        } catch (System.ComponentModel.Win32Exception error) when (error.NativeErrorCode == 1223) {
+            message = "已取消安装，需要时可再次安装驱动。";
+        } catch (Exception error) {
+            message = error is FileNotFoundException or DirectoryNotFoundException ? "未找到随包驱动，请重新运行完整安装包。" : error.Message;
+        } finally { installing = false; }
+        await RefreshEnvironmentAsync();
+        ShowOperation(message);
     }
 
-    public void Update(ConnectionInfo info, ControllerInput? input)
+    public Task RefreshEnvironmentAsync() => installing ? Task.CompletedTask :
+        environmentCheck is { IsCompleted: false } ? environmentCheck : environmentCheck = CheckAsync();
+
+    private async Task CheckAsync()
     {
-        bool active = info.IsActive;
-        var mode = active ? controller.ActiveOutputMode : settings.RequestedOutput;
-        outputHelp.Text = "连接成功后，按几下 A / B 并转动双摇杆，测试页会实时显示输入。游戏识别为" +
-            (mode == GameOutputMode.DualSenseExperimental ? " DualSense；可能显示 PS 按键图标。" : " Xbox 360 手柄。");
-        driver.IsEnabled = !active && !PrerequisiteService.Installing;
-        start.IsEnabled = !checking && report?.Ready == true && !active && !PrerequisiteService.Installing &&
-            !(settings.RequestedOutput == GameOutputMode.Xbox && PrerequisiteService.RestartRequired);
-        start.Visibility = active ? Visibility.Collapsed : Visibility.Visible;
-        start.Content = info.Phase == ConnectionPhase.Error ? "重试连接" : "开始连接";
-        stop.Visibility = active ? Visibility.Visible : Visibility.Collapsed;
-        stop.IsEnabled = info.Phase != ConnectionPhase.Stopping;
-        stop.Content = info.ActionText;
-        connectionStatus.Text = info.Phase == ConnectionPhase.Idle ? "环境就绪后，点击开始连接。" : info.Message;
-        if (PrerequisiteService.RestartRequired && settings.RequestedOutput == GameOutputMode.Xbox) {
-            environmentStatus.Text = "驱动已安装，请重启电脑后连接，无需重复安装。";
-            driver.Visibility = Visibility.Collapsed;
-        }
-        confirmation.Text = input is not null ? "✓ 已收到真实输入，可以开始游戏或检查按键。" : settings.HasCompletedFirstConnection ? "✓ 已完成过首次连接。可重新连接手柄，或打开测试页。" : "收到手柄输入后，这一步会自动完成。";
-        if (info.Phase == ConnectionPhase.Searching && previousPhase != ConnectionPhase.Searching) {
-            searchStarted = DateTimeOffset.Now;
-            scanHelp.Text = "请保持手柄靠近电脑。无需在 Windows 蓝牙页面里手动配对。";
-        }
-        if (info.Phase == ConnectionPhase.Searching && DateTimeOffset.Now - searchStarted > TimeSpan.FromSeconds(25))
-            scanHelp.Text = "仍在等待 SYNC。确认指示灯循环闪烁；更换手柄时可展开下方提示，改为发现新手柄。";
-        previousPhase = info.Phase;
+        checking = true; report = null; displayed = null; ShowOperation(""); Update();
+        try {
+            report = await CheckEnvironment();
+            if (controller.Info is { Phase: ConnectionPhase.Error } error &&
+                (error.Remedy == ConnectionRemedy.Bluetooth && report.Bluetooth.Ready ||
+                error.Remedy is ConnectionRemedy.Driver or ConnectionRemedy.Restart && report.Driver.Ready))
+                await controller.ClearErrorAsync(error);
+        } catch (Exception error) { ShowOperation("检查未完成，请重试。" + error.Message); }
+        finally { checking = false; displayed = null; Update(); InitialCheckCompleted?.Invoke(); }
     }
 
-    private static StackPanel Heading(string number, string title) => new() { Orientation = Orientation.Horizontal, Spacing = 12, Children = {
-        new Border { Width = 28, Height = 28, CornerRadius = new(14), Background = Brush(AppPalette.SoftStrong), Child = new TextBlock { Text = number, FontSize = 13, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = Brush(AppPalette.AccentText), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center } },
-        SyncHint.ForText(new TextBlock { Text = title, FontSize = 18, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = Brush(AppPalette.Text), VerticalAlignment = VerticalAlignment.Center })
-    } };
+    public void Update()
+    {
+        var state = controller.Presentation;
+        var info = state.Info;
+        bool preferred = state.Requested == GameOutputMode.DualSenseExperimental;
+        bool usable = report?.CanConnect(state.Requested, state.Enhancement) == true;
+        bool busy = installing || PrerequisiteService.Installing || state.Enhancement.Busy;
+        bool failed = report != null && !usable;
+        var key = (report, state.Requested, state.Enhancement);
+        if (displayed != key) {
+            displayed = key;
+            checks.Children.Clear();
+            environmentStatus.Text = report is null ? checking ? "正在检查电脑…" : "等待重新检查" :
+                !report.System.Ready ? report.System.Detail : !report.Bluetooth.Ready ? report.Bluetooth.Detail :
+                failed ? (preferred ? "增强不可用，" : "") + report.Driver.Detail :
+                preferred && state.Enhancement.Ready ? "✓  蓝牙和增强输出已就绪" :
+                preferred && state.Enhancement.Phase == EnhancementPhase.Unchecked ? "蓝牙已就绪，连接时检测增强输出" :
+                preferred ? "✓  通用输出可用，增强未就绪" : "✓  Windows、蓝牙和通用驱动均已就绪";
+            environmentStatus.Foreground = Brush(failed ? "925617" : usable ? "146C48" : AppPalette.Muted);
+            if (report is not null) foreach (var item in report.Items)
+                checks.Children.Add(Label((item.Ready ? "✓  " : "○  ") + item.Name + " · " + item.Detail, 13));
+            if (preferred) checks.Children.Add(Label("增强输出 · " + state.Enhancement.Message, 13));
+            details.IsExpanded = false;
+        }
+        driver.Visibility = report?.Driver.Remedy == ConnectionRemedy.Driver && (!preferred || !state.Enhancement.Ready) ? Visibility.Visible : Visibility.Collapsed;
+        repair.Visibility = preferred && !state.Enhancement.Ready ? Visibility.Visible : Visibility.Collapsed;
+        bluetooth.Visibility = report?.Bluetooth.Ready == false ? Visibility.Visible : Visibility.Collapsed;
+        refresh.IsEnabled = !checking && !busy;
+        driver.IsEnabled = !info.IsActive && !busy && !AppSettings.IsPreview;
+        start.IsEnabled = !checking && usable && info.CanStart && !busy;
+        start.Visibility = info.IsActive ? Visibility.Collapsed : Visibility.Visible;
+        start.Content = info.Phase == ConnectionPhase.Error ? "重试连接" : "开始连接";
+        stop.Visibility = info.IsActive ? Visibility.Visible : Visibility.Collapsed;
+        stop.IsEnabled = info.CanStop; stop.Content = info.ActionText;
+        test.Visibility = state.Connected ? Visibility.Visible : Visibility.Collapsed;
+        sync.Visibility = info.HasLink || info.Phase == ConnectionPhase.Stopping ? Visibility.Collapsed : Visibility.Visible;
+        discover.IsEnabled = !busy && (info.CanStart || info.Phase == ConnectionPhase.Searching);
+        connectionStatus.Text = state.Connected ? "✓  已收到输入。回到 NS2 前先断开 PC，再按 HOME。" :
+            info.Phase == ConnectionPhase.Idle ? "1   拔掉 USB 线，点击「开始连接」。\n2   长按顶部 SYNC 小圆键，直到指示灯循环闪烁。" : info.Message;
+        outputHelp.Text = state.OutputTitle + " · " + state.OutputLabel +
+            (state.Enhanced ? "，游戏可能显示 PS 图标。" : state.Fallback ? "，已保留增强偏好。" : "。") +
+            (driver.Visibility == Visibility.Visible ? " 安装驱动需管理员确认，可能需要重启。" : " 连接后可在手柄测试中检查按键和摇杆。");
+    }
+
     private static Border Card(UIElement child) => new() { Background = Brush("FFFFFF"), BorderBrush = Brush(AppPalette.Border), BorderThickness = new(1), CornerRadius = new(16), Padding = new(22), Child = child };
     private static TextBlock Label(string text, double size, bool bold = false, string color = AppPalette.Muted) => new() { Text = text, FontSize = size, TextWrapping = TextWrapping.Wrap, Foreground = Brush(color), FontWeight = bold ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal };
     private static SolidColorBrush Brush(string hex) => new(ColorHelper.FromArgb(255, Convert.ToByte(hex[..2], 16), Convert.ToByte(hex[2..4], 16), Convert.ToByte(hex[4..6], 16)));

@@ -142,6 +142,7 @@ Check(SystemRequirements.GetIssue(new Version(10,0,26100),Architecture.X64) is n
 Check(SystemRequirements.GetIssue(new Version(10,0,26100),Architecture.Arm64) is not null, "Untested ARM64 is not advertised as supported");
 Check(SystemRequirements.GetIssue(new Version(10,0,26100),Architecture.X86) is not null, "32-bit Windows rejected");
 if (OperatingSystem.IsWindows()) passed += SingleInstanceChecks.Run();
+passed += LocalStateChecks.Run();
 passed += await HapticChecks.RunAsync();
 passed += await NativeHapticChecks.RunAsync();
 passed += MotionChecks.Run();

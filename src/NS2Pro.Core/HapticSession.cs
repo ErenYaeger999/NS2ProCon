@@ -13,6 +13,12 @@ public sealed class HapticSession : IAsyncDisposable
     private readonly Func<byte[], CancellationToken, Task> write;
     private readonly Action<string>? warn;
     private readonly Task worker;
+    private readonly StatefulOperationGate writeLane = new();
+    // Read after DisposeAsync. A caller deadline may finish before the native GATT operation.
+    public Task WhenSettled => writeLane.WhenSettled;
+    public string? FailedStage => writeLane.FailedStage;
+    private long evaluations;
+    public long Evaluations { get { lock (gate) return evaluations; } }
     private HapticFrame desired;
     private HapticFrame rich;
     private long richUntil;
@@ -105,7 +111,19 @@ public sealed class HapticSession : IAsyncDisposable
 
     private void Wake()
     {
+        if (signal.CurrentCount != 0) return;
         try { signal.Release(); } catch (SemaphoreFullException) { }
+    }
+
+    private async Task WriteAsync(byte[] packet, string stage, int timeoutMilliseconds)
+    {
+        // The callback must return the real operation's completion, even after cancellation.
+        // The lane owns the caller's deadline and observes a delayed failure or completion.
+        using var request = new CancellationTokenSource();
+        await writeLane.RunAsync(stage, async () => {
+            await write(packet, request.Token).ConfigureAwait(false);
+            return true;
+        }, TimeSpan.FromMilliseconds(timeoutMilliseconds), CancellationToken.None, request.Cancel).ConfigureAwait(false);
     }
 
     private async Task RunAsync()
@@ -118,20 +136,27 @@ public sealed class HapticSession : IAsyncDisposable
                 // Feedback may wake the loop, but cannot create parallel writes or defeat pacing.
                 if (lastSent != 0) {
                     double left = IntervalMilliseconds - Stopwatch.GetElapsedTime(lastSent).TotalMilliseconds;
-                    if (left > 0) await Task.Delay(TimeSpan.FromMilliseconds(left));
+                    if (left > 0) await Task.Delay((int)Math.Ceiling(left));
                 }
                 HapticFrame frame;
                 double gain;
                 bool forceStop, finish;
+                TimeSpan? silentWait = null;
+                long sampledAt;
                 lock (gate) {
+                    evaluations++;
+                    sampledAt = Stopwatch.GetTimestamp();
                     finish = stopping;
                     forceStop = stopPending || finish;
                     if (forceStop) { frame = default; stopPending = false; }
                     else if (test is { } pattern) {
-                        var elapsed = Stopwatch.GetElapsedTime(testStarted);
+                        var elapsed = Stopwatch.GetElapsedTime(testStarted, sampledAt);
                         if (elapsed >= HapticProtocol.TestDuration(pattern)) { test = null; desired = default; frame = default; }
-                        else frame = HapticProtocol.TestFrame(pattern, elapsed);
-                    } else if (enabled && inputAvailable && Stopwatch.GetTimestamp() < richUntil) frame = rich;
+                        else (frame, silentWait) = HapticProtocol.TestStep(pattern, elapsed);
+                    } else if (enabled && inputAvailable && sampledAt < richUntil) {
+                        frame = rich;
+                        silentWait = Stopwatch.GetElapsedTime(sampledAt, richUntil);
+                    }
                     else frame = enabled && inputAvailable ? desired : default;
                     gain = strength;
                     dirty = false;
@@ -139,8 +164,7 @@ public sealed class HapticSession : IAsyncDisposable
                 bool active = !frame.IsSilent && gain > 0;
                 if (forceStop || active || lastActive) {
                     long started = Stopwatch.GetTimestamp();
-                    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(1));
-                    await write(HapticProtocol.EncodeBluetooth(frame, sequence++, gain), timeout.Token);
+                    await WriteAsync(HapticProtocol.EncodeBluetooth(frame, sequence++, gain), active ? "写入震动" : "停止震动", 1000);
                     lastSent = Stopwatch.GetTimestamp(); lastActive = active;
                     lock (gate) {
                         writes++; maxWriteMilliseconds = Math.Max(maxWriteMilliseconds, Stopwatch.GetElapsedTime(started).TotalMilliseconds);
@@ -148,21 +172,24 @@ public sealed class HapticSession : IAsyncDisposable
                     }
                 }
                 if (finish) return;
-                // Constant output needs refreshes without callbacks. A lease can expire during
-                // the awaited write, so send the final silence before parking the writer.
-                bool animate;
-                lock (gate) animate = lastActive || test.HasValue || !desired.IsSilent || Stopwatch.GetTimestamp() < richUntil || stopPending || stopping;
-                if (!animate) await signal.WaitAsync();
+                // A stop can precede a newer effect. Always re-evaluate after that barrier
+                // or an active frame. Quiet test gaps and silent leases sleep until needed.
+                if (forceStop || lastActive) continue;
+                if (silentWait is { } delay) {
+                    var remaining = delay - Stopwatch.GetElapsedTime(sampledAt);
+                    if (remaining > TimeSpan.Zero) await signal.WaitAsync((int)Math.Ceiling(remaining.TotalMilliseconds));
+                } else await signal.WaitAsync();
             }
         } catch (Exception error) {
             lock (gate) {
-                faulted = true; ClearNoLock(); message = "震动暂不可用，按键连接继续工作：" + error.Message;
+                faulted = true; ClearNoLock(); message = "震动暂不可用，按键连接继续工作：" +
+                    (FailedStage is { } stage ? stage + "未确认，已停止后续写入。" : error.Message);
             }
-            // A write failure disables only this connection's haptics. Best-effort silence is bounded.
-            try {
-                using var timeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
-                await write(HapticProtocol.EncodeBluetooth(default, sequence, 0), timeout.Token);
-            } catch (Exception) { }
+            // Never race a compensating stop against an unconfirmed native write.
+            if (writeLane.IsUsable) {
+                try { await WriteAsync(HapticProtocol.EncodeBluetooth(default, sequence, 0), "故障后停止震动", 500); }
+                catch (Exception) { }
+            }
             try { warn?.Invoke(message); } catch (Exception) { }
         }
     }

@@ -51,14 +51,15 @@ public sealed partial class MainWindow
         slider.ValueChanged += (_, args) => {
             settings.RumbleStrength = args.NewValue / 100;
             slider.Header = $"震动强度 · {settings.RumbleStrength:P0}";
-            controller.ConfigureRumble(); SaveSettings(); UpdateRumbleStatus();
+            controller.ConfigureRumble(); ScheduleSave(); UpdateRumbleStatus();
         };
         content.Children.Add(toggle); content.Children.Add(slider);
         content.Children.Add(Text("将游戏的低频、高频反馈转换为 NS2 Pro 震动。可到手柄测试页体验；具体效果由游戏提供的反馈决定。", 12, false, AppPalette.Muted));
         return Card(content, 24);
     }
 
-    private bool wantsEnhanced, preparingEnhancement, changingBackendSettings, updatingBackendOptions;
+    private bool WantsEnhanced => settings.PreferNativeHaptics;
+    private bool preparingEnhancement, changingBackendSettings, updatingBackendOptions;
     private ComboBox? gameMode;
     private StackPanel? enhancementPanel;
     private TextBlock? enhancementMessage, enhancementDetail, enhancementGuide, modeHint, installHint, backendManagementHint;
@@ -68,7 +69,7 @@ public sealed partial class MainWindow
     private ToggleSwitch? automaticBackend;
     private NumberBox? backendPort;
     private EnhancementStatus? lastEnhancementStatus;
-    private bool lastEnhancementActive, lastNativeFeedback;
+    private (ConnectionPhase, GameOutputMode?, GameOutputMode, string?, bool, bool) lastEnhancementView;
 
     private static Border EnhancedUsageNotice(bool compact)
     {
@@ -98,23 +99,27 @@ public sealed partial class MainWindow
         var content = new StackPanel { Spacing = 14, Children = { Text("游戏模式", 17, true) } };
         gameMode = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch, SelectedIndex = -1 };
         gameMode.Items.Add("通用兼容（推荐）"); gameMode.Items.Add("原生触觉增强（实验）");
-        gameMode.SelectedIndex = wantsEnhanced ? 1 : 0;
+        gameMode.SelectedIndex = WantsEnhanced ? 1 : 0;
         content.Children.Add(gameMode);
         modeHint = Text("在启动游戏前选择。切换模式前请先断开 PC 连接。", 12, false, AppPalette.Muted);
         content.Children.Add(modeHint);
         enhancementPanel = new StackPanel { Spacing = 14 };
         enhancementPanel.Children.Add(Text("通过虚拟 DualSense 接收支持游戏的原生触觉，并适配为 NS2 Pro 震动。具体游戏是否改善震感尚无法确认，需实际体验后选择。", 13));
-        enhancementPanel.Children.Add(EnhancedUsageNotice(compact: false));
+        enhancementPanel.Children.Add(Text("游戏可能显示 PS 图标。按键布局只改变映射关系。", 12, false, AppPalette.Muted));
         backendManagementHint = Text("", 12, false, AppPalette.Muted); enhancementPanel.Children.Add(backendManagementHint);
         enhancementMessage = Text("", 14, true);
         enhancementProgress = new ProgressBar { Minimum = 0, Maximum = 100, Height = 4 };
         enhancementPanel.Children.Add(enhancementMessage); enhancementPanel.Children.Add(enhancementProgress);
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
+        actions.SizeChanged += (_, args) => actions.Orientation = args.NewSize.Width < 355 ? Orientation.Vertical : Orientation.Horizontal;
         enhancementAction = new Button { Content = "安装增强组件 · 约 37 MB", Style = (Style)Application.Current.Resources["AccentButtonStyle"] };
         enhancementCancel = new Button { Content = "取消" };
         useXbox = new Button { Content = "使用通用模式" };
         enhancementAction.Click += async (_, _) => await RunEnhancementActionAsync();
-        enhancementCancel.Click += (_, _) => enhancement.Cancel();
+        enhancementCancel.Click += async (_, _) => {
+            if (controller.Info.CanStop) await ToggleConnectionAsync();
+            else enhancement.Cancel();
+        };
         useXbox.Click += async (_, _) => await SelectGameModeAsync(false);
         actions.Children.Add(enhancementAction); actions.Children.Add(enhancementCancel); actions.Children.Add(useXbox);
         enhancementPanel.Children.Add(actions);
@@ -127,6 +132,7 @@ public sealed partial class MainWindow
             HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch, Visibility = Visibility.Collapsed };
         enhancementPanel.Children.Add(enhancementIssue);
         var advanced = new StackPanel { Spacing = 12 };
+        advanced.Children.Add(EnhancedUsageNotice(compact: false));
         advanced.Children.Add(Text($"自动管理：VIIPER {EnhancementComponents.BackendVersion} + USBIP {EnhancementComponents.DriverVersion}。已有其他版本时不会自动降级共享驱动。", 12, false, AppPalette.Muted));
         automaticBackend = new ToggleSwitch { Header = "自动管理增强后端（推荐）", IsOn = settings.ManageHapticBackend,
             OnContent = "由本应用启动和管理", OffContent = "手动连接其他软件的后端" };
@@ -153,13 +159,13 @@ public sealed partial class MainWindow
             HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch });
         content.Children.Add(enhancementPanel);
         gameMode.SelectionChanged += async (_, _) => {
-            if (gameMode.SelectedIndex >= 0 && (gameMode.SelectedIndex == 1) != wantsEnhanced)
+            if (gameMode.SelectedIndex >= 0 && (gameMode.SelectedIndex == 1) != WantsEnhanced)
                 await SelectGameModeAsync(gameMode.SelectedIndex == 1);
         };
         lastEnhancementStatus = null; UpdateEnhancementUi();
         bool checkedOnLoad = false;
         content.Loaded += async (_, _) => {
-            if (checkedOnLoad || !wantsEnhanced || AppSettings.IsPreview || controller.Info.IsActive) return;
+            if (checkedOnLoad || !WantsEnhanced || AppSettings.IsPreview || controller.Info.IsActive) return;
             checkedOnLoad = true; await PrepareEnhancementAsync();
         };
         return Card(content, 24);
@@ -167,13 +173,15 @@ public sealed partial class MainWindow
 
     private async Task SelectGameModeAsync(bool enhanced)
     {
-        if (exiting || controller.Info.IsActive || enhancement.Status.Busy || preparingEnhancement || changingBackendSettings) {
-            if (gameMode is not null) gameMode.SelectedIndex = wantsEnhanced ? 1 : 0;
+        if (exiting || controller.Info.IsActive || ComponentsBusy) {
+            if (gameMode is not null) gameMode.SelectedIndex = WantsEnhanced ? 1 : 0;
             return;
         }
-        wantsEnhanced = enhanced;
         settings.PreferNativeHaptics = enhanced;
-        settings.OutputMode = GameOutputMode.Xbox; SaveSettings();
+        SaveSettings();
+        var previous = controller.Info;
+        if (previous.Remedy is ConnectionRemedy.Driver or ConnectionRemedy.Restart or ConnectionRemedy.Enhancement)
+            await controller.ClearErrorAsync(previous);
         if (gameMode is not null) gameMode.SelectedIndex = enhanced ? 1 : 0;
         lastEnhancementStatus = null; UpdateEnhancementUi();
         if (enhanced) await PrepareEnhancementAsync();
@@ -186,13 +194,12 @@ public sealed partial class MainWindow
 
     private async Task RunEnhancementActionAsync()
     {
-        if (exiting || controller.Info.IsActive || enhancement.Status.Busy || preparingEnhancement || changingBackendSettings) return;
+        if (exiting || controller.Info.IsActive || ComponentsBusy) return;
         switch (enhancement.Status.NextAction(settings.ManageHapticBackend)) {
             case EnhancementAction.UseManaged:
                 await ChangeBackendSettingsAsync(true, settings.ViiperPort, checkAfterChange: true);
                 break;
             case EnhancementAction.Connect:
-                settings.OutputMode = GameOutputMode.DualSenseExperimental; enhancementFallback = null; SaveSettings();
                 SelectPage("overview"); await BeginConnectionAsync();
                 break;
             case EnhancementAction.Install:
@@ -215,31 +222,27 @@ public sealed partial class MainWindow
 
     private async Task ChangeBackendSettingsAsync(bool managed, int port, bool checkAfterChange)
     {
-        if (exiting || controller.Info.IsActive || enhancement.Status.Busy || preparingEnhancement || changingBackendSettings) { SyncBackendOptions(); return; }
+        if (exiting || controller.Info.IsActive || ComponentsBusy) { SyncBackendOptions(); return; }
         if (settings.ManageHapticBackend == managed && settings.ViiperPort == port) return;
         changingBackendSettings = true;
         settings.ManageHapticBackend = managed; settings.ViiperPort = port;
-        settings.OutputMode = GameOutputMode.Xbox; SaveSettings(); SyncBackendOptions();
+        SaveSettings(); SyncBackendOptions();
         lastEnhancementStatus = null; UpdateEnhancementUi(); UpdateOverviewModeHint();
         try { await enhancement.StopOwnedAsync(); }
         finally { changingBackendSettings = false; lastEnhancementStatus = null; UpdateEnhancementUi(); }
         // Switching ownership or editing the port never grants permission to install.
-        if (wantsEnhanced && checkAfterChange) await PrepareEnhancementAsync(recheck: true);
+        if (WantsEnhanced && checkAfterChange) await PrepareEnhancementAsync(recheck: true);
     }
 
     private async Task<bool> PrepareEnhancementAsync(bool install = false, bool recheck = false)
     {
-        if (exiting || controller.Info.IsActive || enhancement.Status.Busy || preparingEnhancement || changingBackendSettings) return false;
+        if (exiting || controller.Info.IsActive || ComponentsBusy) return false;
         preparingEnhancement = true;
         lastEnhancementStatus = null; UpdateEnhancementUi();
         try {
             bool ready = await enhancement.PrepareAsync(settings, install, verifyAgain: recheck);
-            if (ready && wantsEnhanced && !exiting && !controller.Info.IsActive) {
-                settings.OutputMode = GameOutputMode.DualSenseExperimental; enhancementFallback = null; SaveSettings();
-            }
-            else if (!ready && !controller.Info.IsActive && settings.OutputMode != GameOutputMode.Xbox) {
-                settings.OutputMode = GameOutputMode.Xbox; SaveSettings();
-            }
+            if (ready && controller.Info is { Remedy: ConnectionRemedy.Driver or ConnectionRemedy.Restart or ConnectionRemedy.Enhancement } error)
+                await controller.ClearErrorAsync(error);
             return ready && !exiting;
         } catch (OperationCanceledException) { return false; }
         finally { preparingEnhancement = false; lastEnhancementStatus = null; UpdateEnhancementUi(); UpdateOverviewModeHint(); }
@@ -255,28 +258,37 @@ public sealed partial class MainWindow
     private void UpdateOverviewModeHint()
     {
         if (!cachedPages.TryGetValue("overview", out var overview)) return;
-        bool enhanced = CurrentOutputMode == GameOutputMode.DualSenseExperimental;
-        overview.Live.gameModeTitle.Text = enhanced ? "原生触觉增强（实验）" : "通用兼容模式";
-        overview.Live.gameModeHelp.Text = enhanced ? "通过 DualSense 提供触觉和可选体感，震感提升取决于游戏。" :
-            controller.EnhancementFallback ?? enhancementFallback ?? "已包含普通游戏震动。支持原生触觉的游戏，可到设置中试用增强模式。";
-        if (overview.Live.enhancedUsageNotice is { } notice) notice.Visibility = enhanced ? Visibility.Visible : Visibility.Collapsed;
-        if (overview.Live.motionEntry is { } entry) entry.Visibility = enhanced && settings.DualSenseMotionEnabled ? Visibility.Visible : Visibility.Collapsed;
+        var view = controller.Presentation;
+        bool enhanced = view.Enhanced;
+        bool failed = view.Info.Phase == ConnectionPhase.Error;
+        overview.Live.outputStatus.Text = view.Connected ? "游戏反馈" : view.OutputTitle + " · " + view.OutputLabel;
+        overview.Live.gameModeHelp.Text = view.Fallback ? ConnectionPresentation.FallbackMessage + " 本次六轴不可用。" :
+            failed && enhanced ? "可在「游戏模式」中重新检测增强组件，或选择通用兼容。" :
+            enhanced ? view.AudioWarning ?? (settings.DualSenseMotionEnabled ?
+                controller.Motion is { Receiving: true } ? "正在接收六轴输入，原生触觉需游戏支持。" :
+                view.Connected ? "等待六轴输入，可打开体感测试查看原因。" : "已启用六轴选项，需游戏或 Steam 支持。" : "原生触觉需游戏支持，六轴选项已关闭。") :
+            !settings.RumbleEnabled || settings.RumbleStrength == 0 ? "支持 XInput，游戏震动已关闭。" : "支持 XInput 和普通游戏震动。";
+        if (overview.Live.enhancedUsageNotice is { } notice) notice.Visibility = enhanced && !failed ? Visibility.Visible : Visibility.Collapsed;
+        if (overview.Live.motionEntry is { } entry) entry.Visibility = enhanced && !failed && settings.DualSenseMotionEnabled ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void UpdateEnhancementUi()
     {
         if (gameMode is null || enhancementPanel is null) return;
-        var state = enhancement.Status;
-        bool active = controller.Info.IsActive, native = controller.ReceivingNativeHaptics;
-        if (ReferenceEquals(lastEnhancementStatus, state) && lastEnhancementActive == active && lastNativeFeedback == native) return;
-        lastEnhancementStatus = state; lastEnhancementActive = active; lastNativeFeedback = native;
-        bool busy = state.Busy || preparingEnhancement || changingBackendSettings;
+        var view = controller.Presentation;
+        var state = view.Enhancement;
+        bool active = view.Info.IsActive, native = controller.ReceivingNativeHaptics;
+        bool busy = ComponentsBusy;
+        var key = (view.Info.Phase, view.Info.Output, view.Requested, view.AudioWarning, native, busy);
+        if (ReferenceEquals(lastEnhancementStatus, state) && lastEnhancementView == key) return;
+        lastEnhancementStatus = state; lastEnhancementView = key;
+        if (gameMode.SelectedIndex != (WantsEnhanced ? 1 : 0)) gameMode.SelectedIndex = WantsEnhanced ? 1 : 0;
         gameMode.IsEnabled = !active && !busy && !AppSettings.IsPreview;
-        modeHint!.Text = active ? "请先断开 PC 连接，再切换游戏模式。" : "在启动游戏前选择。通用兼容适合大多数游戏，增强模式需要游戏支持。";
-        enhancementPanel.Visibility = wantsEnhanced ? Visibility.Visible : Visibility.Collapsed;
+        modeHint!.Text = $"{view.OutputTitle} · {view.OutputLabel}    首选 · {(WantsEnhanced ? "实验增强" : "通用兼容")}\n" +
+            (active ? "请先断开 PC 连接，再切换游戏模式。" : "通用支持 Xbox 和普通震动。增强增加原生触觉和可选六轴，需游戏支持。");
+        enhancementPanel.Visibility = WantsEnhanced ? Visibility.Visible : Visibility.Collapsed;
         backendManagementHint!.Text = settings.ManageHapticBackend ? "自动管理已开启：本应用检测并启动后端，缺少组件时再提示安装。" : "自动管理已关闭：需要先在其他软件中启动后端，再由本应用连接。";
-        enhancementMessage!.Text = changingBackendSettings ? "正在切换后端设置…" : active && state.Ready && CurrentOutputMode == GameOutputMode.DualSenseExperimental ?
-            native ? "正在接收游戏原生触觉" : "增强模式已连接，等待游戏反馈" : state.Message;
+        enhancementMessage!.Text = changingBackendSettings ? "正在切换后端设置…" : view.EnhancementMessage(native);
         enhancementProgress!.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
         enhancementProgress.IsIndeterminate = state.Phase != EnhancementPhase.Downloading;
         enhancementProgress.Value = state.Progress * 100;
@@ -312,11 +324,12 @@ public sealed partial class MainWindow
     private void UpdateRumbleStatus()
     {
         var status = controller.Haptics;
-        foreach (var button in rumbleTests) button.IsEnabled = status.Ready && status.Enabled && settings.RumbleStrength > 0;
+        foreach (var button in rumbleTests) button.IsEnabled = controller.Info.Phase == ConnectionPhase.Connected && status.Ready && status.Enabled && settings.RumbleStrength > 0;
         if (rumbleStop is not null) rumbleStop.IsEnabled = status.Ready;
         if (rumbleStatus is not null) rumbleStatus.Text = status.Faulted ? status.Message :
             !settings.RumbleEnabled || settings.RumbleStrength == 0 ? "震动已关闭，可在设置中开启或调整强度" :
             !status.Ready ? status.Message : status.Testing ? "正在测试 · 自动停止，也可随时点「立即停止」" :
+            controller.Info.Phase != ConnectionPhase.Connected ? "等待手柄输入恢复" :
             CurrentOutputMode == GameOutputMode.DualSenseExperimental ? controller.ReceivingNativeHaptics ? "正在接收游戏原生触觉" : "增强模式已连接 · 可测试震动，或启动支持原生触觉的游戏" :
             "震动已就绪 · 可选择效果，或在游戏中体验";
         if (rumbleTelemetry is not null) {

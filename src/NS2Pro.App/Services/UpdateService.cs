@@ -33,7 +33,9 @@ public sealed class UpdateService(HttpClient? client = null)
                 request.Headers.UserAgent.ParseAdd("NS2ProCon/" + Normalize(current).ToString(3));
                 using var response = await (client ?? SharedClient).SendAsync(request, apiTimeout.Token).ConfigureAwait(false);
                 if (response.IsSuccessStatusCode) {
-                    var parsed = Parse(await response.Content.ReadAsStringAsync(apiTimeout.Token).ConfigureAwait(false), current);
+                    // Release metadata is UTF-8. A proxy's invalid charset must not bypass the fallback.
+                    var bytes = await response.Content.ReadAsByteArrayAsync(apiTimeout.Token).ConfigureAwait(false);
+                    var parsed = Parse(System.Text.Encoding.UTF8.GetString(bytes).TrimStart('\uFEFF'), current);
                     if (parsed.State != UpdateCheckState.Unavailable) return parsed;
                     issue = "GitHub API 版本信息无效";
                 } else {
@@ -101,12 +103,17 @@ public sealed class UpdateService(HttpClient? client = null)
     {
         using var document = JsonDocument.Parse(json);
         var root = document.RootElement;
-        if (root.ValueKind != JsonValueKind.Object ||
-            !root.TryGetProperty("draft", out var draft) || draft.ValueKind != JsonValueKind.False ||
-            !root.TryGetProperty("prerelease", out var prerelease) || prerelease.ValueKind != JsonValueKind.False ||
-            !root.TryGetProperty("tag_name", out var tag) || tag.ValueKind != JsonValueKind.String)
+        try {
+            if (root.ValueKind != JsonValueKind.Object ||
+                !root.TryGetProperty("draft", out var draft) || draft.ValueKind != JsonValueKind.False ||
+                !root.TryGetProperty("prerelease", out var prerelease) || prerelease.ValueKind != JsonValueKind.False ||
+                !root.TryGetProperty("tag_name", out var tag) || tag.ValueKind != JsonValueKind.String)
+                return new(UpdateCheckState.Unavailable);
+            return Compare(tag.GetString()!, current);
+        } catch (InvalidOperationException) {
+            // JsonDocument can parse a lone surrogate escape that GetString cannot decode.
             return new(UpdateCheckState.Unavailable);
-        return Compare(tag.GetString()!, current);
+        }
     }
 
     private static UpdateCheckResult Compare(string value, Version current)

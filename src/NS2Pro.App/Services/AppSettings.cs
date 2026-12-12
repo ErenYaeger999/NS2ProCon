@@ -7,28 +7,36 @@ public enum GameOutputMode { Xbox, DualSenseExperimental }
 
 public sealed class AppSettings
 {
-    private static readonly object FileGate = new();
+    // Capture under stateGate, then release it before disk I/O. The BLE input path can
+    // keep reading layout and deadzone while another thread saves a calibration.
+    private readonly object stateGate = new(), saveGate = new();
+    private static readonly JsonSerializerOptions WriteOptions = new() { WriteIndented = true };
+    private string? storagePath;
+    private long addressRevision;
+    internal string? LoadWarning { get; private set; }
     public static bool IsPreview => Environment.GetCommandLineArgs().Contains("--preview-onboarding", StringComparer.Ordinal);
     public static string DataDirectory => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NS2Pro", IsPreview ? "Preview" : "");
     public static string FilePath => Path.Combine(DataDirectory, "settings.json");
-    public ButtonLayout Layout { get; set; } = ButtonLayout.Labels;
-    public double Deadzone { get; set; } = .06;
-    public string Theme { get; set; } = "Light";
-    public bool CloseToTray { get; set; }
-    public bool AutoStartConnection { get; set; }
-    public bool RumbleEnabled { get; set; } = true;
-    public double RumbleStrength { get; set; } = .65;
-    public GameOutputMode OutputMode { get; set; }
-    public int ViiperPort { get; set; } = 3242;
-    public bool ManageHapticBackend { get; set; } = true;
-    public bool PreferNativeHaptics { get; set; }
-    public bool DualSenseMotionEnabled { get; set; } = true;
-    public MotionCalibrationProfile? MotionCalibration { get; set; }
-    public string LastControllerAddress { get; set; } = "";
-    public bool HasCompletedFirstConnection { get; set; }
-    public bool HasSeenConnectionGuide { get; set; }
-    public int ConnectionNoticeDismissCount { get; set; }
-    internal GameOutputMode RequestedOutput => PreferNativeHaptics || OutputMode == GameOutputMode.DualSenseExperimental ? GameOutputMode.DualSenseExperimental : GameOutputMode.Xbox;
+    public ButtonLayout Layout { get { lock (stateGate) return field; } set { lock (stateGate) field = value; } } = ButtonLayout.Labels;
+    public double Deadzone { get { lock (stateGate) return field; } set { lock (stateGate) field = value; } } = .06;
+    public string Theme { get { lock (stateGate) return field; } set { lock (stateGate) field = value; } } = "Light";
+    public bool CloseToTray { get { lock (stateGate) return field; } set { lock (stateGate) field = value; } }
+    public bool AutoStartConnection { get { lock (stateGate) return field; } set { lock (stateGate) field = value; } }
+    public bool RumbleEnabled { get { lock (stateGate) return field; } set { lock (stateGate) field = value; } } = true;
+    public double RumbleStrength { get { lock (stateGate) return field; } set { lock (stateGate) field = value; } } = .65;
+    public int ViiperPort { get { lock (stateGate) return field; } set { lock (stateGate) field = value; } } = 3242;
+    public bool ManageHapticBackend { get { lock (stateGate) return field; } set { lock (stateGate) field = value; } } = true;
+    public bool PreferNativeHaptics { get { lock (stateGate) return field; } set { lock (stateGate) field = value; } }
+    public bool DualSenseMotionEnabled { get { lock (stateGate) return field; } set { lock (stateGate) field = value; } } = true;
+    public MotionCalibrationProfile? MotionCalibration { get { lock (stateGate) return field; } set { lock (stateGate) field = value; } }
+    public string LastControllerAddress {
+        get { lock (stateGate) return field; }
+        set { lock (stateGate) { field = value; addressRevision++; } }
+    } = "";
+    public bool HasCompletedFirstConnection { get { lock (stateGate) return field; } set { lock (stateGate) field = value; } }
+    public bool HasSeenConnectionGuide { get { lock (stateGate) return field; } set { lock (stateGate) field = value; } }
+    public int ConnectionNoticeDismissCount { get { lock (stateGate) return field; } set { lock (stateGate) field = value; } }
+    internal GameOutputMode RequestedOutput => PreferNativeHaptics ? GameOutputMode.DualSenseExperimental : GameOutputMode.Xbox;
     internal bool ShouldShowConnectionGuide => !HasSeenConnectionGuide && !HasCompletedFirstConnection;
     internal bool ShouldShowConnectionNotice => ConnectionNoticeDismissCount < 3;
 
@@ -41,7 +49,6 @@ public sealed class AppSettings
         if (!Enum.IsDefined(Layout)) Layout = ButtonLayout.Labels;
         Deadzone = double.IsFinite(Deadzone) ? Math.Clamp(Deadzone, 0, .3) : .06;
         RumbleStrength = double.IsFinite(RumbleStrength) ? Math.Clamp(RumbleStrength, 0, 1) : .65;
-        if (!Enum.IsDefined(OutputMode)) OutputMode = GameOutputMode.Xbox;
         ViiperPort = Math.Clamp(ViiperPort, 1024, 65535);
         LastControllerAddress = (LastControllerAddress ?? "").Trim().ToUpperInvariant();
         if (LastControllerAddress.Length > 0 && !System.Text.RegularExpressions.Regex.IsMatch(LastControllerAddress, "^([0-9A-F]{2}:){5}[0-9A-F]{2}$"))
@@ -53,34 +60,109 @@ public sealed class AppSettings
         }
     }
 
-    public static AppSettings Load()
+    public static AppSettings Load() => Load(FilePath);
+
+    internal static AppSettings Load(string path, Func<string, string>? read = null)
     {
-        try {
-            return FromJson(File.ReadAllText(FilePath));
+        read ??= File.ReadAllText;
+        for (int attempt = 0; ; attempt++) {
+            try {
+                var settings = FromJson(read(path));
+                settings.storagePath = path;
+                return settings;
+            } catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException) {
+                return new() { storagePath = path };
+            } catch (IOException) when (attempt < 2) {
+                Thread.Sleep(25 * (attempt + 1));
+            } catch (Exception error) when (error is IOException or UnauthorizedAccessException) {
+                return new() { storagePath = path,
+                    LoadWarning = "无法读取 settings.json，已保留原文件。本次更改不会保存，请检查文件权限或关闭占用它的程序后重新打开应用。" };
+            } catch (Exception error) when (error is JsonException or InvalidOperationException) {
+                // JsonElement also throws InvalidOperationException for broken UTF-16 escapes.
+                return new() { storagePath = path, LoadWarning = DamagedFile };
+            }
         }
-        catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException) { return new(); }
     }
+
+    private const string DamagedFile = "settings.json 格式异常，已保留原文件。本次更改不会保存，请退出应用，修复或移走设置文件后重新打开。";
 
     internal static AppSettings FromJson(string json)
     {
-        var settings = JsonSerializer.Deserialize<AppSettings>(json) ?? new();
         using var document = JsonDocument.Parse(json);
+        var root = document.RootElement;
+        if (root.ValueKind != JsonValueKind.Object) return new() { LoadWarning = DamagedFile };
+        AppSettings settings;
+        try { settings = root.Deserialize<AppSettings>()!; }
+        catch (JsonException) {
+            // Salvage readable fields without silently rewriting the source document.
+            settings = new() { LoadWarning = DamagedFile };
+            foreach (var property in JsonSerializerOptions.Default.GetTypeInfo(typeof(AppSettings)).Properties) {
+                if (property.Set is null || !root.TryGetProperty(property.Name, out var value)) continue;
+                try { property.Set(settings, value.Deserialize(property.PropertyType)); }
+                catch (JsonException) { }
+            }
+        }
+        // Only the preference survives migration. Connection attempts own the effective mode.
+        bool legacyEnhanced = root.TryGetProperty("OutputMode", out var mode) && mode.ValueKind == JsonValueKind.Number &&
+            mode.TryGetInt32(out int output) && output == (int)GameOutputMode.DualSenseExperimental;
+        settings.PreferNativeHaptics |= legacyEnhanced;
         // Existing enhanced-mode users configured an external backend in 0.7.0.
-        if (document.RootElement.ValueKind == JsonValueKind.Object && !document.RootElement.TryGetProperty(nameof(ManageHapticBackend), out _) && settings.OutputMode == GameOutputMode.DualSenseExperimental)
+        if (!root.TryGetProperty(nameof(ManageHapticBackend), out _) && legacyEnhanced)
             settings.ManageHapticBackend = false;
         // An existing settings file predates the seen flag: its user has already opened the app.
-        if (document.RootElement.ValueKind == JsonValueKind.Object && !document.RootElement.TryGetProperty(nameof(HasSeenConnectionGuide), out _))
+        if (!root.TryGetProperty(nameof(HasSeenConnectionGuide), out _))
             settings.HasSeenConnectionGuide = true;
         settings.Normalize();
         return settings;
     }
-    public void Save()
+
+    internal (string Address, long Revision) GetAddressPreference()
     {
-        lock (FileGate) {
-            Directory.CreateDirectory(DataDirectory);
-            var temporary = FilePath + ".tmp";
-            File.WriteAllText(temporary, JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }));
-            File.Move(temporary, FilePath, true);
+        lock (stateGate) return (LastControllerAddress, addressRevision);
+    }
+
+    internal void RememberConnection(string mac, long revision)
+    {
+        lock (stateGate) {
+            if (addressRevision == revision) LastControllerAddress = mac;
+            HasCompletedFirstConnection = true;
+        }
+        Save();
+    }
+
+    internal void SaveAddress(string address) => Persist(copy => copy.LastControllerAddress = address);
+
+    internal void SaveCalibration(string mac, MotionVector bias) =>
+        Persist(copy => copy.MotionCalibration = new(mac, bias));
+
+    public void Save() => Persist(null);
+
+    private void Persist(Action<AppSettings>? change)
+    {
+        lock (saveGate) {
+            if (LoadWarning is not null) throw new IOException(LoadWarning);
+            // All persisted values are scalars, strings or immutable records.
+            AppSettings snapshot;
+            lock (stateGate) snapshot = (AppSettings)MemberwiseClone();
+            change?.Invoke(snapshot);
+            AtomicFile.Write(storagePath ?? FilePath, JsonSerializer.Serialize(snapshot, WriteOptions));
+            // Do not let an unsuccessful save appear in the next session as a saved calibration.
+            if (change is not null) lock (stateGate) change(this);
+        }
+    }
+}
+
+internal static class AtomicFile
+{
+    public static void Write(string path, string contents)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try {
+            File.WriteAllText(temporary, contents);
+            File.Move(temporary, path, true);
+        } finally {
+            if (File.Exists(temporary)) File.Delete(temporary);
         }
     }
 }

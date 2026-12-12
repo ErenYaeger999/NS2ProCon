@@ -19,6 +19,12 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           dotnet build src/NS2Pro.App -c Release -r win-x64 --no-restore -warnaserror
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Validate package inventories and offline protocol tests
+        shell: pwsh
+        run: |
+          ./scripts/test-release-files.ps1
+          python -B tools/test_protocol.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Compile real WinUI tests (interactive execution is available through scripts/test-ui.ps1)
         shell: pwsh
         run: |

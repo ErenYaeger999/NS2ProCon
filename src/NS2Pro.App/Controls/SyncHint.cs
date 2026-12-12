@@ -12,6 +12,13 @@ public static class SyncHint
 {
     public const string Location = "手柄顶部充电口旁边的按键";
 
+    public static Button LocationButton() => new() {
+        Content = "查看 SYNC 位置", Height = 40,
+        Flyout = new Flyout { Content = new TextBlock {
+            Text = "SYNC 是" + Location + "。拔掉 USB 线，长按小圆键，直到指示灯循环闪烁。",
+            MaxWidth = 240, TextWrapping = TextWrapping.Wrap } }
+    };
+
     public static Button CreateIcon()
     {
         var icon = new Button {

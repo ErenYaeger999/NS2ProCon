@@ -33,18 +33,27 @@ public static class HapticProtocol
         return new(motor, motor);
     }
 
-    public static HapticFrame TestFrame(HapticTest test, TimeSpan elapsed)
+    public static HapticFrame TestFrame(HapticTest test, TimeSpan elapsed) => TestStep(test, elapsed).Frame;
+
+    // Use exact tick boundaries for both playback and the writer's next wake-up.
+    public static (HapticFrame Frame, TimeSpan UntilChange) TestStep(HapticTest test, TimeSpan elapsed)
     {
-        double seconds = elapsed.TotalSeconds;
-        bool on = test switch { HapticTest.Click => seconds < .06,
-            HapticTest.Pulses => seconds < .9 && seconds % .3 < .07, _ => seconds < .65 };
-        if (!on) return default;
+        var end = TestDuration(test);
+        if (elapsed >= end) return default;
+        long cycle = test == HapticTest.Pulses ? elapsed.Ticks / TimeSpan.FromMilliseconds(300).Ticks : 0;
+        var off = TimeSpan.FromMilliseconds(test switch {
+            HapticTest.Click => 60, HapticTest.Pulses => cycle * 300 + 70, _ => 650 });
+        if (cycle >= 3 || elapsed >= off) {
+            var next = test == HapticTest.Pulses && cycle < 2 ? TimeSpan.FromMilliseconds((cycle + 1) * 300) : end;
+            return (default, next - elapsed);
+        }
         var low = new HapticMotor(.55, 0);
         var high = new HapticMotor(0, .55);
         var mixed = new HapticMotor(.35, .35);
-        return test switch { HapticTest.Low => new(low, low), HapticTest.High => new(high, high),
+        HapticFrame frame = test switch { HapticTest.Low => new(low, low), HapticTest.High => new(high, high),
             HapticTest.Left => new(mixed, default), HapticTest.Right => new(default, mixed),
             _ => new(mixed, mixed) };
+        return (frame, off - elapsed);
     }
 
     public static TimeSpan TestDuration(HapticTest test) => TimeSpan.FromSeconds(test switch {

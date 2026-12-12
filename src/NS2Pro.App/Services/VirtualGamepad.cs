@@ -42,6 +42,8 @@ public sealed class VirtualGamepad : IGameOutput
         lock (gate) { if (target != IntPtr.Zero) Check(vigem_target_x360_update(bus, target, report)); }
         if (receivedAt > 0) InputForwarded?.Invoke(receivedAt);
     }
+    public void UpdateMotion(MotionState? state) { } // XInput has no motion fields.
+    public void Reset() => Update(default);
     public void Dispose()
     {
         if (Interlocked.Exchange(ref disposeState, 1) != 0) return;
@@ -75,8 +77,8 @@ public sealed class VirtualGamepad : IGameOutput
     private static void Check(uint code)
     {
         if (code == Success) return;
-        throw new InvalidOperationException(code == 0xe0000001 ?
-            "未找到 ViGEmBus 驱动，请先安装官方驱动" : $"虚拟手柄错误 0x{code:X8}");
+        if (code == 0xe0000001) throw new MissingDriverException();
+        throw new InvalidOperationException($"虚拟手柄错误 0x{code:X8}");
     }
     private const string Library = "ViGEmClient.dll";
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
@@ -93,3 +95,5 @@ public sealed class VirtualGamepad : IGameOutput
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)] private static extern uint vigem_target_remove(IntPtr client, IntPtr device);
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)] private static extern uint vigem_target_x360_update(IntPtr client, IntPtr device, XboxReport report);
 }
+
+internal sealed class MissingDriverException() : InvalidOperationException("未找到 ViGEmBus 驱动，请先安装官方驱动");

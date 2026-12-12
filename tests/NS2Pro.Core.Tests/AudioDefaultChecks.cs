@@ -39,6 +39,42 @@ internal static class AudioDefaultChecks
         current[multimedia] = "controller-out";
         Check(pendingPolicy.Reconcile(current, owned, active).Single(c => c.Slot == multimedia).Target == original[multimedia],
             "an unclassified new default cannot overwrite the remembered physical device");
+
+        var cancelled = new CancellationToken(true);
+        Check(AudioProtection.StartupIssueAsync(Task.FromCanceled(cancelled), default).GetAwaiter().GetResult()?.Contains("音频设备检查超时") == true,
+            "an internal enumeration timeout degrades audio protection without aborting game output");
+        Check(AudioProtection.StartupIssueAsync(Task.CompletedTask, default).GetAwaiter().GetResult() is null,
+            "successful initialization has no audio warning");
+        bool callerCancelled = false;
+        try { AudioProtection.StartupIssueAsync(Task.FromCanceled(cancelled), cancelled).GetAwaiter().GetResult(); }
+        catch (OperationCanceledException e) when (e.CancellationToken == cancelled) { callerCancelled = true; }
+        Check(callerCancelled, "a cancelled physical session remains cancelled even if audio detection also timed out");
+
+        var physical = new ControllerIdentity("physical-hid", Guid.NewGuid(), "physical");
+        var virtualPad = new ControllerIdentity("virtual-hid", Guid.NewGuid(), "virtual");
+        var ambiguous = new ControllerIdentity("another-virtual-hid", Guid.NewGuid(), "virtual");
+        Task<DeviceNode> Resolve(string node, CancellationToken _) => Task.FromResult<DeviceNode>(node switch {
+            "physical" => new("usb", "HidUsb"), "usb" => new(null, "USBXHCI"),
+            "virtual" => new("hub", "HidUsb"), "hub" => new("host", "USBHUB3"),
+            "host" => new(null, "USBIP2_UDE"), "loop" => new("loop", null), _ => default });
+        Guid Select(ControllerIdentity[] before, params ControllerIdentity[] after) =>
+            AudioProtection.FindVirtualContainerAsync(before, after, Resolve, default).GetAwaiter().GetResult();
+        Check(Select([], physical) == Guid.Empty, "a physical DualSense arriving first is never adopted");
+        Check(Select([], physical, virtualPad) == virtualPad.Container, "only the USBIP descendant owns the audio endpoints");
+        Check(Select([virtualPad], virtualPad, virtualPad with { Id = "new-interface" }) == Guid.Empty,
+            "a preexisting container remains excluded when another interface appears");
+        Check(Select([], virtualPad with { InstanceId = null }) == Guid.Empty &&
+            Select([], virtualPad with { InstanceId = "loop" }) == Guid.Empty, "unknown and cyclic device ancestry cannot claim audio");
+        bool refused = false;
+        try { Select([], virtualPad, ambiguous); } catch (IOException) { refused = true; }
+        Check(refused, "two new virtual containers are ambiguous and cannot be restored automatically");
+        var candidate = Select([], physical, virtualPad);
+        Check(AudioProtection.ConfirmContainer(candidate, Select([], virtualPad)) == candidate, "stable USBIP ownership across device updates");
+        foreach (var changed in new[] { Select([], ambiguous), Guid.Empty }) {
+            refused = false;
+            try { AudioProtection.ConfirmContainer(candidate, changed); } catch (IOException) { refused = true; }
+            Check(refused, "a changed or lost virtual device cannot claim audio after delayed enumeration");
+        }
         var attempt = new ConnectionAttempt { Stage = "读取手柄服务" };
         Check(attempt.Describe(new IOException("DeviceUnreachable")).Contains("读取手柄服务：DeviceUnreachable"), "connection failure retains its precise stage and native reason");
         Check(attempt.Describe(new TimeoutException()).Contains("超时"), "native timeouts have actionable wording");

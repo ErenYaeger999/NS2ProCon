@@ -1,0 +1,4 @@
+# Optional Windows diagnostic bridge. Read docs/pc-bridge.md first.
+# Building vgamepad on Windows can start its bundled ViGEmBus MSI installer.
+-r requirements.lock.txt
+vgamepad==0.1.0

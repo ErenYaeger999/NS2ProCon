@@ -12,8 +12,6 @@ from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
-from bleak import BleakScanner
-
 
 def decode_pro_advertisement(payload: bytes):
     if len(payload) < 17 or payload[:3] != b"\x01\x00\x03":
@@ -41,6 +39,8 @@ def decode_pro_advertisement(payload: bytes):
 
 
 async def scan(seconds: float, output: Path):
+    from bleak import BleakScanner
+
     output.parent.mkdir(parents=True, exist_ok=True)
     counts = Counter()
     last_seen = {}

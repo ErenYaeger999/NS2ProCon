@@ -18,9 +18,9 @@ public sealed class ViiperGamepad : IGameOutput
     private readonly Stream channel;
     private readonly CancellationTokenSource cancellation = new();
     private readonly Task reader, writer;
-    private XboxReport latest;
-    private MotionState? latestMotion;
-    private long latestReceivedAt, latestGeneration;
+    private readonly DualSenseInputBuffer inputs = new();
+    private readonly SemaphoreSlim wake = new(0, 1);
+    private TaskCompletionSource? shutdown;
     private long rumbleCommands, rumbleStops, nativeBlocks, nativeActiveBlocks;
     private volatile Exception? failure;
     private int disposed;
@@ -28,9 +28,11 @@ public sealed class ViiperGamepad : IGameOutput
     public event Action<byte, byte>? RumbleChanged;
     public event Action<HapticFrame>? NativeHaptics;
     public event Action<long>? InputForwarded;
-    public string FeedbackSummary => $"本次增强反馈：普通指令 {Interlocked.Read(ref rumbleCommands)} 次 · 停止 {Interlocked.Read(ref rumbleStops)} 次 · 原生采样 {Interlocked.Read(ref nativeBlocks)} 块 · 非零 {Interlocked.Read(ref nativeActiveBlocks)} 块";
+    public string FeedbackSummary {
+        get { lock (gate) return $"本次增强反馈：普通指令 {Interlocked.Read(ref rumbleCommands)} 次 · 停止 {Interlocked.Read(ref rumbleStops)} 次 · 原生采样 {Interlocked.Read(ref nativeBlocks)} 块 · 非零 {Interlocked.Read(ref nativeActiveBlocks)} 块 · 过期或超限的按键变化 {inputs.Discarded} 次"; }
+    }
 
-    private ViiperGamepad(int port, int bus, TcpClient connection, Stream channel)
+    internal ViiperGamepad(int port, int bus, TcpClient connection, Stream channel)
     {
         this.port = port; this.bus = bus; this.connection = connection; this.channel = channel;
         reader = Task.Run(ReadAsync); writer = Task.Run(WriteAsync);
@@ -73,32 +75,54 @@ public sealed class ViiperGamepad : IGameOutput
     public void Update(XboxReport report, long receivedAt = 0)
     {
         if (failure is not null) throw new IOException("实验性触觉后端已断开，请断开后重试或切回 Xbox 兼容模式", failure);
-        lock (gate) { latest = report; latestReceivedAt = receivedAt; latestGeneration++; }
+        lock (gate) {
+            if (disposed != 0) return;
+            if (inputs.Update(report, receivedAt, Stopwatch.GetTimestamp())) WakeWriter();
+        }
     }
 
     public void UpdateMotion(MotionState? state)
     {
-        lock (gate) latestMotion = state;
+        lock (gate) { if (disposed == 0) inputs.Motion = state; }
     }
+
+    public void Reset()
+    {
+        lock (gate) { inputs.Reset(); WakeWriter(); }
+        if (failure is not null) throw new IOException("清除输入时增强后端已断开", failure);
+    }
+
+    // Release calls are serialized by gate. One signal suffices for the whole queue.
+    private void WakeWriter() { if (wake.CurrentCount == 0) wake.Release(); }
 
     private async Task WriteAsync()
     {
         uint sequence = 0;
         long forwardedGeneration = -1;
         try {
-            using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(8));
-            do {
-                XboxReport report; MotionState? motion; long receivedAt, generation;
-                lock (gate) { report = latest; motion = latestMotion; receivedAt = latestReceivedAt; generation = latestGeneration; }
-                if (motion is not null && !MotionProtocol.IsFresh(motion, Stopwatch.GetTimestamp()))
-                    motion = motion with { Gyroscope = default };
-                var packet = DualSenseWire.Encode(1, sequence++, DualSenseWire.Input(report, motion));
+            while (!cancellation.IsCancellationRequested) {
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation.Token);
                 timeout.CancelAfter(TimeSpan.FromSeconds(2));
-                await channel.WriteAsync(packet, timeout.Token);
-                if (generation != forwardedGeneration && receivedAt > 0) InputForwarded?.Invoke(receivedAt);
-                forwardedGeneration = generation;
-            } while (await timer.WaitForNextTickAsync(cancellation.Token));
+                DualSenseInputBuffer.Frame frame;
+                TaskCompletionSource? stopping;
+                ValueTask writing;
+                lock (gate) {
+                    // Reset and native write admission are ordered. Never hold the lock
+                    // while waiting for a slow socket to finish.
+                    stopping = shutdown;
+                    wake.Wait(0);
+                    frame = inputs.Take(Stopwatch.GetTimestamp());
+                    var packet = DualSenseWire.Encode(1, sequence++, DualSenseWire.Input(frame.Report, frame.Motion));
+                    writing = channel.WriteAsync(packet, timeout.Token);
+                }
+                await writing;
+                if (stopping is not null) { stopping.TrySetResult(); return; }
+                if (frame.Generation != forwardedGeneration && frame.ReceivedAt > 0) InputForwarded?.Invoke(frame.ReceivedAt);
+                forwardedGeneration = frame.Generation;
+                // One refresh per buffered transition gives the backend time to sample
+                // the press before release. A new edge or reset wakes the writer early.
+                await wake.WaitAsync(8, cancellation.Token);
+            }
         } catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
         catch (Exception error) { Fail(error); }
     }
@@ -191,10 +215,67 @@ public sealed class ViiperGamepad : IGameOutput
     public void Dispose()
     {
         if (Interlocked.Exchange(ref disposed, 1) != 0) return;
+        if (!writer.IsCompleted && !cancellation.IsCancellationRequested) {
+            lock (gate) {
+                shutdown = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                inputs.Reset(); WakeWriter();
+            }
+            // Best effort before bus removal. A blocked backend cannot delay shutdown indefinitely.
+            shutdown.Task.Wait(TimeSpan.FromMilliseconds(100));
+        }
         cancellation.Cancel(); connection.Dispose();
         try { Task.WhenAll(reader, writer).Wait(TimeSpan.FromSeconds(2)); } catch (Exception) { }
         channel.Dispose();
         try { using var removed = CommandAsync(port, $"bus/remove {bus}", CancellationToken.None).GetAwaiter().GetResult(); } catch (Exception) { }
         GC.KeepAlive(this);
+    }
+}
+
+/// <summary>Accessed under the output lock. Preserve short digital transitions without
+/// replaying a stale trajectory when the backend stalls.</summary>
+internal sealed class DualSenseInputBuffer
+{
+    internal const int Capacity = 16;
+    internal const int MaxAgeMilliseconds = 125;
+    internal readonly record struct Frame(XboxReport Report, MotionState? Motion, long ReceivedAt, long Generation);
+    private readonly Queue<(Frame State, long QueuedAt)> pending = new(Capacity);
+    private Frame latest;
+    private bool resetPending;
+    internal MotionState? Motion { get; set; }
+    internal bool HasPending => resetPending || pending.Count != 0;
+    internal long Discarded { get; private set; }
+    internal bool Update(XboxReport report, long receivedAt, long now)
+    {
+        var previous = latest.Report;
+        latest = new(report, null, receivedAt, latest.Generation + 1);
+        if (previous.Buttons == report.Buttons && previous.LeftTrigger == report.LeftTrigger &&
+            previous.RightTrigger == report.RightTrigger) return false;
+        if (pending.Count == Capacity) { pending.Dequeue(); Discarded++; }
+        pending.Enqueue((latest, now));
+        return true;
+    }
+
+    internal void Reset()
+    {
+        pending.Clear(); Motion = null;
+        latest = new(default, null, 0, latest.Generation + 1);
+        resetPending = true;
+    }
+
+    internal Frame Take(long now)
+    {
+        if (resetPending) { resetPending = false; return default; }
+        while (pending.TryPeek(out var first) &&
+            Stopwatch.GetElapsedTime(first.QueuedAt, now).TotalMilliseconds > MaxAgeMilliseconds)
+            { pending.Dequeue(); Discarded++; }
+        var frame = pending.TryDequeue(out var next) ? next.State : latest;
+        var report = latest.Report;
+        report.Buttons = frame.Report.Buttons;
+        report.LeftTrigger = frame.Report.LeftTrigger;
+        report.RightTrigger = frame.Report.RightTrigger;
+        var motion = Motion;
+        if (motion is not null && !MotionProtocol.IsFresh(motion, now))
+            motion = motion with { Gyroscope = default };
+        return frame with { Report = report, Motion = motion };
     }
 }

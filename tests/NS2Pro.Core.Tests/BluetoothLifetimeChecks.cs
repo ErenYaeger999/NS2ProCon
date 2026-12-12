@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Diagnostics;
 using NS2Pro.App.Services;
 using NS2Pro.Core;
@@ -225,6 +226,143 @@ internal static class BluetoothLifetimeChecks
             Check(new ConnectionAttempt { Stage = "接收游戏输入" }.Describe(error).Contains("蓝牙会话已失效"),
                 "expired-session UI explains retry instead of exposing an English disposed-object message");
         }
+        await CheckInputPumpAsync(Check);
         return passed;
+    }
+
+    private static async Task CheckInputPumpAsync(Action<bool, string> check)
+    {
+        long now = Stopwatch.GetTimestamp();
+        long Time() => Interlocked.Read(ref now);
+        long Advance(int ms = 10) => Interlocked.Add(ref now, Stopwatch.Frequency * ms / 1000);
+        static byte[] Common(uint sequence, byte buttons, bool sensors = true) {
+            byte[] packet = new byte[sensors ? 63 : 16];
+            BinaryPrimitives.WriteUInt32LittleEndian(packet, sequence);
+            packet[4] = buttons;
+            if (sensors) { packet[53] = 16; packet[54] = 20; }
+            return packet;
+        }
+        var centered = new StickCalibration(new(2048, 2048), new(2048, 2048), new(2048, 2048));
+        var timeout = TimeSpan.FromSeconds(3);
+        foreach (bool common in new[] { false, true }) {
+            using var stream = new InputStreamSession(timestamp: Time);
+            var motion = common ? new MotionSession(timestamp: Time) : null;
+            var output = new RecordingOutput();
+            int remembered = 0;
+            await using var rumble = new HapticSession((_, _) => Task.CompletedTask, true, 1);
+            await using var pump = new ControllerInputPump(stream, output, rumble, motion, new(), new(),
+                [centered, centered], (_, _, _) => { }, () => Interlocked.Increment(ref remembered));
+            uint sequence = 0;
+            void Press(long at) {
+                if (common) pump.ReceiveCommon(Common(++sequence, 8), at);
+                else pump.ReceiveNative([0, 0x14, 0x22, 0x20, 0x11, 0, 0, 0, 0, 0, 0], at);
+            }
+            if (common) pump.SelectCommon(true);
+            check(remembered == 0, "subscription or channel selection alone never remembers a controller");
+            Press(Advance());
+            check(pump.Receiving && output.Buttons == 0x1000 && rumble.Status.Ready &&
+                (!common || output.Motion is not null), "the first frame reaches all selected outputs");
+            if (!common) {
+                check(pump.RecentPress is { ExtraButtons: 0x11, Xbox.LeftTrigger: 255, Xbox.RightTrigger: 255 },
+                    "the recent physical press includes unmapped keys and digital triggers");
+                pump.ReceiveNative([0, 0x14, 0x20, 0, 0, 0, 0, 0, 0, 0, 0], Advance());
+                check(pump.RecentPress?.Xbox.Buttons == 0x1000 && output.Buttons == 0,
+                    "a held trigger does not mask a released tap in the recent-press preview");
+                Press(Advance());
+            }
+            int resets = output.Resets;
+            // No foreground control loop is running, as during blocked FD2 startup.
+            Advance(1050);
+            await HapticChecks.Until(() => output.Resets > resets);
+            check(!pump.Receiving && output.Buttons == 0 && output.Motion is null && !rumble.Status.Ready &&
+                pump.RecentPress is null, "independent input expiry neutralizes controls, motion and rumble during startup");
+
+            Press(Advance());
+            var none = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var notify = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var beganNotify = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            long before = stream.Snapshot.Reports;
+            var recovery = pump.RecoverAsync(_ => none.Task, _ => { beganNotify.TrySetResult(); return notify.Task; }, timeout);
+            long stale = Advance();
+            Press(stale);
+            check(output.Buttons == 0 && !rumble.Status.Ready && stream.Snapshot.Reports == before && !recovery.IsCompleted,
+                "None first clears output and cannot receive a late pressed button");
+            Advance();
+            none.SetResult();
+            await beganNotify.Task.WaitAsync(timeout);
+            Press(stale);
+            check(output.Buttons == 0 && stream.Snapshot.Reports == before,
+                "a callback entered before Notify cannot cross the pause boundary by waiting behind a lock");
+            Press(Advance());
+            check(output.Buttons == 0x1000 && stream.Snapshot.Reports == before + 1 && !recovery.IsCompleted,
+                "a new pressed frame may arrive while Notify is waiting for its ACK");
+            resets = output.Resets;
+            Advance(1100);
+            await HapticChecks.Until(() => output.Resets > resets);
+            check(output.Buttons == 0 && output.Motion is null && !rumble.Status.Ready && !recovery.IsCompleted,
+                "a blocked Notify never suspends the independent stale-output deadline");
+            notify.SetResult();
+            check(!recovery.IsCompleted, "a now-expired early notification cannot alone prove fresh input");
+            Press(Advance());
+            check(await recovery.WaitAsync(timeout) && pump.Receiving, "effective new input completes the recovery");
+            stream.End("cancel during input");
+            await HapticChecks.Until(() => output.Buttons == 0);
+            Press(Advance());
+            check(output.Buttons == 0 && pump.RecentPress is null, "late input cannot revive a cancelled pump");
+            await HapticChecks.Until(() => Volatile.Read(ref remembered) != 0);
+            check(remembered == 1, "a first input is remembered once across recovery");
+        }
+
+        using var fd2 = new InputStreamSession(timestamp: Time);
+        var sensor = new MotionSession(timestamp: Time);
+        var gamepad = new RecordingOutput();
+        await using var receiver = new ControllerInputPump(fd2, gamepad, null, sensor, new(), new(),
+            [centered, centered], (_, _, _) => { }, () => { });
+        receiver.SelectCommon(true);
+        check(receiver.ReceiveCommon(Common(12, 0), Advance()), "valid FD2 release reaches IMU and controls");
+        receiver.ReceiveCommon(Common(11, 8), Advance());
+        receiver.ReceiveCommon(Common(12, 8), Advance());
+        check(gamepad.Buttons == 0 && fd2.Snapshot.Reports == 1 && sensor.Status.Samples == 1 &&
+            fd2.Snapshot.LastInputAgeSeconds > 0, "reordered and duplicate FD2 cannot re-press a released button or refresh health");
+        receiver.ReceiveCommon(Common(13, 8, sensors: false), Advance());
+        check(gamepad.Buttons == 0x1000 && sensor.Status.Samples == 1,
+            "control-only FD2 forwards buttons without inventing a sensor sample");
+        receiver.ReceiveCommon(Common(14, 0), Advance());
+        check(gamepad.Buttons == 0 && receiver.RecentPress?.Xbox.Buttons == 0x1000,
+            "the UI retains a short physical press without extending its game output");
+        receiver.ReceiveCommon(Common(15, 8), Time() - Stopwatch.Frequency);
+        check(gamepad.Buttons == 0 && fd2.Snapshot.Reports == 3, "a callback stalled before decoding cannot overwrite fresh input");
+        check(receiver.ReceiveCommon(Common(uint.MaxValue, 8), Advance(200)) &&
+            receiver.ReceiveCommon(Common(0, 0), Advance()) && gamepad.Buttons == 0, "a gap resets the counter and rollover remains valid");
+        Advance(1001);
+        check(receiver.RecentPress is null, "recent press expires on the physical clock without UI polling");
+        var held = Common(1, 8);
+        check(receiver.ReceiveCommon(held, Advance()) && gamepad.Buttons == 0x1000, "the first fresh FD2 press reaches the game");
+        long reports = fd2.Snapshot.Reports, samples = sensor.Status.Samples;
+        for (int i = 0; i < 400; i++) receiver.ReceiveCommon(held, Advance(15));
+        check(fd2.Snapshot.Reports == reports && sensor.Status.Samples == samples && fd2.NextAction == InputStreamAction.Recover,
+            "six seconds of continuous duplicate notifications cannot periodically reset the counter or postpone recovery");
+        await HapticChecks.Until(() => gamepad.Buttons == 0 && gamepad.Motion is null);
+        check(!receiver.Receiving && receiver.RecentPress is null, "a frozen FD2 press expires even while duplicate callbacks keep arriving");
+        check(receiver.ReceiveCommon(Common(0, 0), Advance(200)) && receiver.Receiving,
+            "a genuine notification gap permits the controller sequence to restart after duplicates");
+        receiver.Pause();
+        receiver.ReceiveCommon(Common(1, 8), Advance());
+        receiver.SelectCommon(false);
+        receiver.ReceiveCommon(Common(2, 8), Advance());
+        check(gamepad.Buttons == 0 && receiver.RecentPress is null, "a channel handover never revives old FD2 control frames");
+    }
+
+    private sealed class RecordingOutput : IGameOutput
+    {
+        public volatile int Buttons, Resets;
+        public volatile MotionState? Motion;
+        public bool FeedbackAvailable => false;
+        public event Action<byte, byte>? RumbleChanged { add { } remove { } }
+        public event Action<long>? InputForwarded { add { } remove { } }
+        public void Update(XboxReport report, long receivedAt = 0) => Buttons = report.Buttons;
+        public void UpdateMotion(MotionState? state) => Motion = state;
+        public void Reset() { Buttons = 0; Motion = null; Resets++; }
+        public void Dispose() { }
     }
 }

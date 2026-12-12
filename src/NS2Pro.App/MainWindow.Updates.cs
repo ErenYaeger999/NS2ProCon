@@ -19,8 +19,15 @@ public sealed partial class MainWindow
         updateNotice = new InfoBar { IsOpen = false, IsClosable = true, Severity = InfoBarSeverity.Informational,
             Visibility = Visibility.Collapsed, Margin = new(0, 12, 24, 0),
             ActionButton = ReleaseLink() };
-        updateNotice.Closed += (_, _) => updateNotice.Visibility = Visibility.Collapsed;
+        updateNotice.Closed += (_, _) => { updateNotice.Visibility = Visibility.Collapsed; SetUpdateBadge(false); };
         return updateNotice;
+    }
+
+    private void SetUpdateBadge(bool available)
+    {
+        var item = navigation.MenuItems.OfType<NavigationViewItem>().Single(entry => Equals(entry.Tag, "settings"));
+        item.InfoBadge = available ? new InfoBadge() : null;
+        ToolTipService.SetToolTip(item, available ? "设置与诊断 · 发现新版本" : "设置与诊断");
     }
 
     private static HyperlinkButton ReleaseLink() => new() {
@@ -53,6 +60,10 @@ public sealed partial class MainWindow
             if (exiting) return;
             if (result.Detail is { } detail) AppLog.Write(result.State == UpdateCheckState.Unavailable ? "warn" : "info", "检查更新：" + detail);
             ShowUpdateResult(result);
+        } catch (OperationCanceledException) when (updateCancellation.IsCancellationRequested) { }
+        catch (Exception error) {
+            AppLog.Write("warn", "检查更新未完成：" + error.Message);
+            if (!exiting) ShowUpdateResult(new(UpdateCheckState.Unavailable));
         } finally { if (updateButton is not null) updateButton.IsEnabled = true; }
     }
 
@@ -65,9 +76,11 @@ public sealed partial class MainWindow
         };
         if (updateResult is not null) updateResult.Text = updateMessage;
         if (result.State == UpdateCheckState.Current && updateNotice is not null) {
+            SetUpdateBadge(false);
             updateNotice.IsOpen = false; updateNotice.Visibility = Visibility.Collapsed;
         }
         if (result.State != UpdateCheckState.Available || updateNotice is null) return;
+        SetUpdateBadge(true);
         updateNotice.Title = $"发现新版本 v{result.LatestVersion}";
         updateNotice.Message = "前往 Release 查看说明并下载。安装前请退出应用，安装包会沿用原位置更新。";
         updateNotice.Visibility = Visibility.Visible;

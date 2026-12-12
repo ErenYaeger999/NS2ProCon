@@ -11,15 +11,25 @@ internal static class EnhancementChecks
         int passed = 0;
         void Check(bool condition, string message) { if (!condition) throw new Exception("Enhancement: " + message); passed++; }
         var old = AppSettings.FromJson("{\"OutputMode\":1,\"ViiperPort\":4567}");
-        Check(!old.ManageHapticBackend && old.ViiperPort == 4567, "existing external backend settings survive upgrade");
-        Check(AppSettings.FromJson("{}").ManageHapticBackend && new AppSettings().OutputMode == GameOutputMode.Xbox,
+        Check(!old.ManageHapticBackend && old.ViiperPort == 4567 && old.PreferNativeHaptics,
+            "existing external backend settings and enhancement preference survive upgrade");
+        Check(AppSettings.FromJson("{}").ManageHapticBackend && new AppSettings().RequestedOutput == GameOutputMode.Xbox,
             "new installs keep Xbox as the default and opt into managed components only on demand");
         Check(AppSettings.FromJson("{\"OutputMode\":1,\"ManageHapticBackend\":true}").ManageHapticBackend,
             "explicit managed selection is not migrated to external ownership");
-        Check(AppSettings.FromJson("null").OutputMode == GameOutputMode.Xbox, "null settings recover without property lookup failure");
+        Check(AppSettings.FromJson("null").RequestedOutput == GameOutputMode.Xbox, "null settings recover without property lookup failure");
         var pending = new AppSettings { PreferNativeHaptics = true };
-        Check(AppSettings.FromJson(System.Text.Json.JsonSerializer.Serialize(pending)).PreferNativeHaptics && pending.OutputMode == GameOutputMode.Xbox,
-            "pending enhancement selection survives reboot while the active output remains Xbox until validated");
+        string pendingJson = System.Text.Json.JsonSerializer.Serialize(pending);
+        Check(AppSettings.FromJson(pendingJson).PreferNativeHaptics && !pendingJson.Contains("OutputMode"),
+            "only the user's preference survives reboot, not the previous session's effective output");
+        bool enhanced = await NS2Pro.Core.ConnectionPreparation.RunAsync(old.PreferNativeHaptics, _ => Task.CompletedTask,
+            _ => Task.FromResult(false), _ => Task.CompletedTask, default);
+        var migrated = AppSettings.FromJson(System.Text.Json.JsonSerializer.Serialize(old));
+        Check(!enhanced && migrated.RequestedOutput == GameOutputMode.DualSenseExperimental && !migrated.ManageHapticBackend,
+            "failed backend check and Xbox fallback cannot revoke a migrated enhancement preference");
+        migrated.PreferNativeHaptics = false;
+        Check(AppSettings.FromJson(System.Text.Json.JsonSerializer.Serialize(migrated)).RequestedOutput == GameOutputMode.Xbox,
+            "a legacy OutputMode cannot re-enable enhanced mode after the user turns it off");
         Check(EnhancementComponents.DriverVersion == "0.9.7.7" && EnhancementComponents.Driver.Url.Contains("/v.0.9.7.7/"),
             "driver is pinned to the exact ABI version required by this backend");
         Check(EnhancementComponents.ApiPort != 3242 && EnhancementComponents.UsbPort != 3241,

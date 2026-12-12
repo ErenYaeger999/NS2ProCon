@@ -12,7 +12,6 @@ public sealed class StickPlot : UserControl
 {
     private readonly Ellipse rawDot, outputDot, deadzoneCircle;
     private readonly Polyline trail;
-    private readonly Queue<Point> points = new();
     private Point? lastPoint;
     public bool ShowTrail { get; set; } = true;
     public StickPlot()
@@ -34,7 +33,7 @@ public sealed class StickPlot : UserControl
         Content = new Viewbox { Child = canvas, Stretch = Stretch.Uniform, MaxHeight = 220 };
         Update(null, null, .06);
     }
-    public void Clear() { points.Clear(); trail.Points.Clear(); lastPoint = null; }
+    public void Clear() { trail.Points.Clear(); lastPoint = null; }
     public void Update(Stick? rawInput, Stick? outputInput, double deadzone)
     {
         double radius = 92;
@@ -43,7 +42,7 @@ public sealed class StickPlot : UserControl
         bool available = rawInput is not null && outputInput is not null;
         rawDot.Visibility = outputDot.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
         if (!available) {
-            if (lastPoint is not null || points.Count > 0) Clear();
+            if (lastPoint is not null || trail.Points.Count > 0) Clear();
             trail.Visibility = Visibility.Collapsed;
             return;
         }
@@ -52,10 +51,9 @@ public sealed class StickPlot : UserControl
         Canvas.SetLeft(outputDot, 110 + output.X * radius - 8); Canvas.SetTop(outputDot, 110 - output.Y * radius - 8);
         var point = new Point(110 + raw.X * radius, 110 - raw.Y * radius);
         if (ShowTrail && point != lastPoint) {
-            points.Enqueue(point); lastPoint = point;
-            while (points.Count > 300) points.Dequeue();
-            trail.Points = new PointCollection();
-            foreach (var item in points) trail.Points.Add(item);
+            lastPoint = point;
+            if (trail.Points.Count >= 300) trail.Points.RemoveAt(0);
+            trail.Points.Add(point);
         }
         trail.Visibility = ShowTrail ? Visibility.Visible : Visibility.Collapsed;
     }

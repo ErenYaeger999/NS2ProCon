@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using NS2Pro.Core;
 using Windows.Devices.Enumeration;
 using Windows.Devices.HumanInterfaceDevice;
 using Windows.Media.Devices;
@@ -11,30 +12,66 @@ public static class HapticEnvironmentProbe
     private const string Container = "System.Devices.ContainerId";
     public static async Task VerifyAsync(int port, CancellationToken token)
     {
+        var caller = token;
+        var started = Stopwatch.GetTimestamp();
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         deadline.CancelAfter(TimeSpan.FromSeconds(20)); token = deadline.Token;
-        string hidSelector = HidDevice.GetDeviceSelector(1, 5, 0x054c, 0x0ce6);
-        var before = await DeviceInformation.FindAllAsync(hidSelector, new[] { Container }).AsTask(token);
-        var existing = before.Select(d => d.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var before = await DualSenseDiscovery.CaptureAsync(token);
         await using var audio = await EnhancedAudioGuard.StartAsync(token);
         using var device = await ViiperGamepad.CreateAsync(port, token);
-        device.Update(default);
+        audio?.ControllerCreated();
+        device.Reset();
         var clock = Stopwatch.StartNew();
         while (clock.Elapsed < TimeSpan.FromSeconds(15)) {
             token.ThrowIfCancellationRequested();
             if (!device.FeedbackAvailable) throw new IOException("触觉后端连接中断，请重新检测。");
-            var controllers = await DeviceInformation.FindAllAsync(hidSelector, new[] { Container }).AsTask(token);
-            var containers = controllers.Where(d => !existing.Contains(d.Id) && d.Properties.ContainsKey(Container))
-                .Select(d => d.Properties[Container]?.ToString()).Where(s => !string.IsNullOrEmpty(s)).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            if (containers.Count > 0) {
+            var container = await DualSenseDiscovery.FindNewAsync(before, token);
+            if (container != Guid.Empty) {
                 var renderers = await DeviceInformation.FindAllAsync(MediaDevice.GetAudioRenderSelector(), new[] { Container }).AsTask(token);
-                if (renderers.Any(d => d.Properties.TryGetValue(Container, out var id) && containers.Contains(id?.ToString()))) {
-                    if (audio is not null) await audio.WaitForProtectionAsync(token);
+                if (renderers.Any(d => d.Properties.TryGetValue(Container, out var id) &&
+                    Guid.TryParse(id?.ToString(), out var value) && value == container)) {
+                    // Output is verified. Optional protection must not turn a slow microphone
+                    // enumeration into a failed output check. Keep respecting user cancellation.
+                    var remaining = TimeSpan.FromSeconds(20) - Stopwatch.GetElapsedTime(started);
+                    if (audio is not null && remaining > TimeSpan.Zero)
+                        await audio.WaitForProtectionAsync(caller, remaining);
+                    caller.ThrowIfCancellationRequested();
+                    if (!device.FeedbackAvailable) throw new IOException("验证期间触觉后端已断开，请重新检测。");
                     return;
                 }
             }
             await Task.Delay(250, token);
         }
         throw new IOException("Windows 尚未准备好虚拟手柄的触觉音频通道。若刚安装驱动，请先重启；否则稍后重新检测。");
+    }
+
+}
+
+internal static class DualSenseDiscovery
+{
+    private const string Container = "System.Devices.ContainerId";
+    internal static async Task<ControllerIdentity[]> CaptureAsync(CancellationToken token)
+    {
+        const string instance = "System.Devices.DeviceInstanceId";
+        var devices = await DeviceInformation.FindAllAsync(HidDevice.GetDeviceSelector(1, 5, 0x054c, 0x0ce6),
+            new[] { Container, instance }).AsTask(token);
+        return devices.Select(device => new ControllerIdentity(device.Id,
+            device.Properties.TryGetValue(Container, out var id) && Guid.TryParse(id?.ToString(), out var value) ? value : Guid.Empty,
+            device.Properties.TryGetValue(instance, out var node) ? node as string : null)).ToArray();
+    }
+
+    internal static async Task<Guid> FindNewAsync(ControllerIdentity[] before, CancellationToken token) =>
+        await AudioProtection.FindVirtualContainerAsync(before, await CaptureAsync(token), ReadNodeAsync, token);
+
+    private static async Task<DeviceNode> ReadNodeAsync(string instance, CancellationToken token)
+    {
+        // Windows SDK devpkey.h, DEVPKEY_Device_Parent and DEVPKEY_Device_Service.
+        const string parent = "{4340A6C5-93FA-4706-972C-7B648008A5A7} 8";
+        const string service = "{A45C254E-DF1C-4EFD-8020-67D146A850E0} 6";
+        var device = await DeviceInformation.CreateFromIdAsync(instance,
+            new[] { parent, service }, DeviceInformationKind.Device).AsTask(token);
+        if (device is null) return default;
+        return new(device.Properties.TryGetValue(parent, out var id) ? id as string : null,
+            device.Properties.TryGetValue(service, out var name) ? name as string : null);
     }
 }

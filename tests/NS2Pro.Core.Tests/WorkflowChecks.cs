@@ -16,7 +16,7 @@ internal static class WorkflowChecks
         platform = common = enhanced = 0;
         Check(await ConnectionPreparation.RunAsync(true, Platform, Enhanced, Common, default) && platform == 1 && enhanced == 1 && common == 0,
             "enhanced connection prepares once and never requires ViGEmBus");
-        var preferences = new NS2Pro.App.Services.AppSettings { PreferNativeHaptics = true, OutputMode = NS2Pro.App.Services.GameOutputMode.DualSenseExperimental };
+        var preferences = new NS2Pro.App.Services.AppSettings { PreferNativeHaptics = true };
         string before = System.Text.Json.JsonSerializer.Serialize(preferences);
         bool effective = await ConnectionPreparation.RunAsync(true, Platform, ct => Task.FromResult(false), Common, default);
         Check(!effective && before == System.Text.Json.JsonSerializer.Serialize(preferences) && preferences.RequestedOutput == NS2Pro.App.Services.GameOutputMode.DualSenseExperimental,
@@ -66,7 +66,7 @@ internal static class WorkflowChecks
         Check(performance.Snapshot.ForwardMedianMilliseconds is >= 10, "forward timing includes elapsed host queue and submission time");
         performance.Reset();
         Check(performance.Snapshot.Hertz == 0 && performance.Snapshot.ForwardMedianMilliseconds is null, "disconnect and reconnect clear prior session measurements");
-        Check(DiagnosticPrivacy.Redact(@"C:\Users\Alice\logs BC:89:A6:5C:7A:32") == @"%USERPROFILE%\logs **:**:**:**:**:**",
+        Check(DiagnosticPrivacy.Redact(@"C:\Users\Alice\logs 02:00:00:00:00:01") == @"%USERPROFILE%\logs **:**:**:**:**:**",
             "export removes user profile names and complete controller addresses");
         Check(DiagnosticPrivacy.Redact("Windows 10.0.26100 127.0.0.1:32452") == "Windows 10.0.26100 127.0.0.1:32452", "redaction retains useful OS and loopback diagnostics");
         return passed;

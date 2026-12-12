@@ -13,18 +13,45 @@ import json
 import math
 import sys
 import time
+from importlib import metadata, util
 from pathlib import Path
 
-from bleak import BleakClient, BleakScanner
-
-from scan_controller import decode_pro_advertisement
-
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "research" / "vgamepad-0.1.0"))
 
 PRO_INPUT = "7492866c-ec3e-4619-8258-32755ffcc0f8"
 COMMAND = "649d4ac9-8eb7-4e6c-af44-1ea54fe5f005"
 RESPONSE = "c765a961-d9d8-4d36-a20a-5315b111836a"
+
+
+def dependency_errors():
+    """Inspect installed distributions only. Importing vgamepad opens ViGEmBus."""
+    errors = []
+    if sys.platform != "win32" or sys.maxsize <= 2**32:
+        errors.append("This bridge needs 64-bit Python on Windows.")
+    for requirements in ("requirements.lock.txt", "requirements-bridge.txt"):
+        for line in (ROOT / requirements).read_text(encoding="utf-8").splitlines():
+            pin = line.partition("#")[0].strip()
+            if "==" not in pin:
+                continue
+            name, expected = pin.split("==")
+            try:
+                actual = metadata.version(name)
+            except metadata.PackageNotFoundError:
+                errors.append(f"Missing {pin}")
+                continue
+            if actual != expected:
+                errors.append(f"Expected {pin}, found {actual}")
+            elif name in ("bleak", "vgamepad") and util.find_spec(name) is None:
+                errors.append(f"Cannot locate the {name} module")
+    return errors
+
+
+def write_stats(path: Path, stats):
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(stats, indent=2), encoding="utf-8")
+    except OSError as error:
+        print(f"Could not save bridge statistics: {error}", file=sys.stderr)
 
 
 def unpack_stick(data):
@@ -118,12 +145,12 @@ async def read_calibration(client):
         await client.stop_notify(RESPONSE)
 
 
-async def connect_once(args, device):
-    import vgamepad
+async def connect_once(args, device, vgamepad):
+    from bleak import BleakClient
     disconnected = asyncio.Event()
     stats = {"address": device.address, "reports": 0, "pairing_writes": 0,
              "status": "connecting", "buttons_seen": 0}
-    output = ROOT / "research" / "bridge-last-session.json"
+    output = ROOT / "artifacts" / "bridge-last-session.json"
     native_device = request = gamepad = None
     notify_started = False
     accepting_input = True
@@ -170,7 +197,7 @@ async def connect_once(args, device):
                 stats["observed_hz"] = stats["reports"] / max(now - start, 0.001)
                 if now - last_print >= 5:
                     print(f"Connected | {stats['observed_hz']:.1f} reports/s | Xbox buttons {state['buttons']:04X}", flush=True)
-                    output.write_text(json.dumps(stats, indent=2), encoding="utf-8")
+                    write_stats(output, stats)
                     last_print = now
 
             await client.start_notify(PRO_INPUT, on_input)
@@ -206,10 +233,26 @@ async def connect_once(args, device):
                 request.close()
             if native_device is not None:
                 native_device.close()
-            output.write_text(json.dumps(stats, indent=2), encoding="utf-8")
+            write_stats(output, stats)
 
 
 async def main(args):
+    errors = dependency_errors()
+    if errors:
+        raise SystemExit("\n".join(errors + [
+            "See docs/pc-bridge.md and requirements-bridge.txt before installing dependencies.",
+            "Installing vgamepad may run the ViGEmBus driver installer.",
+        ]))
+    if args.check:
+        print("PASS: pinned Python dependencies found. No Bluetooth or driver access attempted.")
+        return
+    try:
+        from bleak import BleakScanner
+        from scan_controller import decode_pro_advertisement
+        import vgamepad
+    except Exception as error:
+        raise SystemExit(f"Bridge initialization failed: {error}. Check ViGEmBus and docs/pc-bridge.md.") from error
+
     while True:
         ready = asyncio.get_running_loop().create_future()
 
@@ -225,7 +268,7 @@ async def main(args):
         async with BleakScanner(detection_callback=found, scanning_mode="passive"):
             device = await asyncio.wait_for(ready, args.wait) if args.wait else await ready
         try:
-            await connect_once(args, device)
+            await connect_once(args, device, vgamepad)
         except Exception as error:
             print(f"Connection error: {type(error).__name__}: {error}", flush=True)
             if args.duration:
@@ -238,6 +281,8 @@ async def main(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check", action="store_true",
+                        help="Check Python dependencies without opening Bluetooth or ViGEmBus")
     parser.add_argument("--address", help="Optional controller address; otherwise discover the first Pro controller in SYNC mode")
     parser.add_argument("--duration", type=float, default=0, help="Stop after N connected seconds; 0 keeps running")
     parser.add_argument("--wait", type=float, default=0, help="Discovery timeout; 0 keeps waiting")

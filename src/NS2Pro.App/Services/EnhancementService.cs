@@ -2,7 +2,6 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
-using System.Text.Json;
 using Microsoft.Win32;
 using System.Security.Cryptography;
 
@@ -52,7 +51,7 @@ public sealed class EnhancementService(Func<int, CancellationToken, Task> valida
                 Set(EnhancementPhase.Ready, "已有后端已就绪，可连接手柄后启动游戏。"); return true;
             }
             Directory.CreateDirectory(Root);
-            if (AwaitingRestart()) { Set(EnhancementPhase.RestartRequired, "组件已安装，请先重启电脑，再重新检测。"); return false; }
+            if (RebootRequirement.IsPending(RestartMarker)) { Set(EnhancementPhase.RestartRequired, "组件已安装，请先重启电脑，再重新检测。"); return false; }
             string? version = ReadInstalledDriverVersion();
             bool driverReady = false;
             string driverDetail = "未找到 USBIP 命令行程序。";
@@ -96,7 +95,7 @@ public sealed class EnhancementService(Func<int, CancellationToken, Task> valida
                     // Do not cancel or kill a shared driver installer after it has started.
                     await process.WaitForExitAsync();
                     if (process.ExitCode is not (0 or 3010 or 1641)) throw new IOException($"官方驱动安装未完成（{process.ExitCode}），可重试或查看详情。");
-                    File.WriteAllText(RestartMarker, JsonSerializer.Serialize(new { Boot = BootMarker() }));
+                    RebootRequirement.Mark(RestartMarker);
                     Set(EnhancementPhase.RestartRequired, "组件已安装，请保存工作并重启电脑。重启后选择增强模式即可继续。"); return false;
                 }
             }
@@ -119,7 +118,12 @@ public sealed class EnhancementService(Func<int, CancellationToken, Task> valida
             ResetOwned();
             Set(EnhancementPhase.Error, "增强环境准备未完成，可重试或使用通用模式。", detail: error.Message);
             AppLog.Write("warn", "增强环境：" + error.Message); return false;
-        } finally { operation?.Dispose(); operation = null; gate.Release(); }
+        } finally {
+            if (settings.ManageHapticBackend && RebootRequirement.LastWarning(RestartMarker) is { } warning) {
+                status = status with { Detail = (status.Detail + "\n" + warning).Trim() };
+            }
+            operation?.Dispose(); operation = null; gate.Release();
+        }
     }
 
     private async Task StartOwnedAsync(CancellationToken token)
@@ -193,17 +197,7 @@ public sealed class EnhancementService(Func<int, CancellationToken, Task> valida
         if (process.ExitCode != 0) throw new IOException($"USBIP {argument} 检查失败（退出码 {process.ExitCode}）。\n{await output}\n{await errors}");
         return await output + await errors;
     }
-    private static long BootMarker() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - Environment.TickCount64;
     private sealed class DownloadProgress(Action<double> changed) : IProgress<double> { public void Report(double value) => changed(value); }
-    private static bool AwaitingRestart()
-    {
-        if (!File.Exists(RestartMarker)) return false;
-        try {
-            using var json = JsonDocument.Parse(File.ReadAllText(RestartMarker));
-            if (Math.Abs(json.RootElement.GetProperty("Boot").GetInt64() - BootMarker()) < 30_000) return true;
-        } catch (Exception) { return true; }
-        File.Delete(RestartMarker); return false;
-    }
     public async ValueTask DisposeAsync()
     {
         lifetime.Cancel(); await gate.WaitAsync();

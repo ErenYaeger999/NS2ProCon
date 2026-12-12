@@ -15,6 +15,8 @@
 AppId={{{#AppGuid}}
 AppName={#AppDisplayName}
 AppVersion={#AppVersion}
+VersionInfoVersion={#AppVersion}.0
+VersionInfoProductVersion={#AppVersion}.0
 AppPublisher={#AppDisplayName}
 AppSupportURL=mailto:945558278@qq.com
 AppContact=945558278@qq.com

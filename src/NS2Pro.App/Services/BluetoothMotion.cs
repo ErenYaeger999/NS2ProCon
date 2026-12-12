@@ -9,14 +9,12 @@ namespace NS2Pro.App.Services;
 /// operations and real input; uncertain operations end the physical session.</summary>
 internal sealed class BluetoothMotion : IAsyncDisposable
 {
-    private readonly GattCharacteristic input, proInput, command, response;
+    private readonly GattCharacteristic input, command, response;
     private readonly MotionSession samples;
-    private readonly ViiperGamepad output;
-    private readonly Func<bool> canReceive;
-    private readonly Action<byte[], long> commonInput;
+    private readonly ControllerInputPump pump;
     private readonly GattOperationLane lane;
     private readonly InputStreamSession physical;
-    private readonly TaskCompletionSource firstData = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private TaskCompletionSource firstData = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly object gate = new(), ackGate = new();
     private TaskCompletionSource<byte[]>? pending;
     private byte expectedCommand, expectedSubcommand;
@@ -26,20 +24,20 @@ internal sealed class BluetoothMotion : IAsyncDisposable
 
     public bool CommonInputIsPrimary => Volatile.Read(ref commonPrimary);
 
-    private BluetoothMotion(GattCharacteristic input, GattCharacteristic proInput, GattCharacteristic command, GattCharacteristic response,
-        MotionSession samples, ViiperGamepad output, Func<bool> canReceive, Action<byte[], long> commonInput,
+    private BluetoothMotion(GattCharacteristic input, GattCharacteristic command, GattCharacteristic response,
+        MotionSession samples, ControllerInputPump pump,
         GattOperationLane lane, InputStreamSession physical)
     {
-        this.input = input; this.proInput = proInput; this.command = command; this.response = response;
-        this.samples = samples; this.output = output; this.canReceive = canReceive;
-        this.commonInput = commonInput; this.lane = lane; this.physical = physical;
+        this.input = input; this.command = command; this.response = response;
+        this.samples = samples; this.pump = pump; this.lane = lane; this.physical = physical;
     }
 
     public static async Task<BluetoothMotion> StartAsync(GattCharacteristic input, GattCharacteristic proInput, GattCharacteristic command,
-        GattCharacteristic response, MotionSession samples, ViiperGamepad output, Func<bool> canReceive,
-        Action<byte[], long> commonInput, Action<bool> commonModeChanged, GattOperationLane lane, InputStreamSession physical, CancellationToken token)
+        GattCharacteristic response, MotionSession samples, ControllerInputPump pump,
+        GattOperationLane lane, InputStreamSession physical, CancellationToken token)
     {
-        var connection = new BluetoothMotion(input, proInput, command, response, samples, output, canReceive, commonInput, lane, physical);
+        var connection = new BluetoothMotion(input, command, response, samples, pump, lane, physical);
+        bool switching = false;
         try {
             connection.accepting = true;
             input.ValueChanged += connection.Received;
@@ -53,11 +51,16 @@ internal sealed class BluetoothMotion : IAsyncDisposable
             await connection.SubscribeAsync(input, token);
             if (!await connection.WaitForDataAsync(600, token)) {
                 AppLog.Write("info", "未收到并行体感通知，切换为公共报告同时接收按键与六轴");
+                switching = true;
+                pump.Pause();
                 if (await lane.RunAsync("停用原按键通知，准备 FD2", () => proInput.WriteClientCharacteristicConfigurationDescriptorAsync(
                     GattClientCharacteristicConfigurationDescriptorValue.None), token) != GattCommunicationStatus.Success)
                     throw new IOException("无法切换公共输入通道");
-                commonModeChanged(true);
-                Volatile.Write(ref connection.commonPrimary, true);
+                lock (connection.gate) {
+                    connection.firstData = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                    Volatile.Write(ref connection.commonPrimary, true);
+                    pump.SelectCommon(true);
+                }
                 await connection.WriteCommandAsync(MotionProtocol.SelectReportRequest(5), token);
                 await connection.SubscribeAsync(input, token);
                 if (!await connection.WaitForDataAsync(600, token)) {
@@ -80,8 +83,8 @@ internal sealed class BluetoothMotion : IAsyncDisposable
         } catch (Exception error) {
             await connection.DisposeAsync();
             if (!lane.IsUsable || !physical.IsOpen) throw;
-            if (connection.CommonInputIsPrimary) {
-                commonModeChanged(false);
+            if (switching) {
+                pump.SelectCommon(false);
                 long before = physical.Snapshot.Reports;
                 await connection.SubscribeAsync(proInput, token);
                 if (!await physical.WaitForInputAsync(before, TimeSpan.FromSeconds(2), token))
@@ -151,12 +154,7 @@ internal sealed class BluetoothMotion : IAsyncDisposable
                     firstNotification = false;
                     AppLog.Write("info", $"首份 FD2 通知：{packet.Length} 字节 · IMU {(packet.Length >= 60 ? Convert.ToHexString(packet.AsSpan(42, 18)) : "不完整")}");
                 }
-                if (CommonInputIsPrimary && packet.Length >= 16) {
-                    commonInput(packet, at);
-                }
-                if (!canReceive()) return;
-                if (!samples.Submit(packet, at)) return;
-                output.UpdateMotion(samples.Output);
+                if (!pump.ReceiveCommon(packet, at)) return;
                 firstData.TrySetResult();
                 if (firstSample) {
                     firstSample = false;
@@ -166,8 +164,9 @@ internal sealed class BluetoothMotion : IAsyncDisposable
             } catch (Exception error) {
                 // FD2 may also own buttons. One malformed sensor notification must not
                 // permanently turn off the shared input callback; newer valid data may recover.
+                pump.ClearMotion();
                 samples.Unavailable("体感样本读取失败，正在等待后续数据…");
-                output.UpdateMotion(null); AppLog.Write("warn", "体感读取失败：" + error.Message);
+                AppLog.Write("warn", "体感读取失败：" + error.Message);
             }
         }
     }
@@ -182,7 +181,7 @@ internal sealed class BluetoothMotion : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref disposed, 1) != 0) return;
-        lock (gate) { accepting = false; samples.Clear(); output.UpdateMotion(null); }
+        lock (gate) { accepting = false; pump.ClearMotion(); }
         try { input.ValueChanged -= Received; } catch (Exception) { }
         using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(3));
         bool CanWrite() => !physical.TransportLost && lane.IsUsable && !cleanup.IsCancellationRequested;

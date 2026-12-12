@@ -1,4 +1,4 @@
-param([switch]$Publish, [string]$OutputDirectory = 'artifacts\NS2Pro')
+param([switch]$Publish, [string]$OutputDirectory = 'artifacts\NS2Pro', [switch]$SkipShortcutUpdate)
 $ErrorActionPreference = 'Stop'
 $ns2Root = Split-Path -Parent $PSScriptRoot
 $ns2Dotnet = Join-Path $ns2Root '.tools\dotnet\dotnet.exe'
@@ -31,6 +31,8 @@ try {
                 throw "Unused SDK component remains in publish output: $ns2Unused. Publish into a fresh directory."
             }
         }
+    }
+    if ($Publish -and -not $SkipShortcutUpdate) {
         # Keep an existing local development shortcut on the latest successful publish.
         # Leave shortcuts managed by the installed application untouched.
         $ns2DisplayName = ([xml](Get-Content -LiteralPath (Join-Path $ns2Root 'Directory.Build.props') -Raw)).Project.PropertyGroup.AppDisplayName | Where-Object { $_ }

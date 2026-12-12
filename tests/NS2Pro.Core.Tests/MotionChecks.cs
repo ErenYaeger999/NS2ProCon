@@ -101,13 +101,22 @@ internal static class MotionChecks
         Check(session.Submit(Sample(0), now), "after a real gap a controller counter reset starts a new epoch");
         Check(session.BeginCalibration(), "fresh sensor stream can start explicit static calibration");
         for (uint i = 1; i <= 145; i++) { now += Stopwatch.Frequency * 15 / 1000; session.Submit(Sample(i), now); }
+        Check(session.Status is { Calibrated: true, CalibrationSaved: false, CalibrationSaving: false, CalibrationSaveFailed: false },
+            "applied bias is distinct from an acknowledged disk write");
         var calibration = session.TakeCalibration();
         Check(calibration is { } bias && Near(bias.X, 1.4) && Near(bias.Y, .35) && Near(bias.Z, .7) && !session.Status.Calibrating,
             "two seconds of stationary data produce a per-controller gyro bias");
         Check(session.Output is { } corrected && corrected.Gyroscope.Length < 1e-8 && corrected.Acceleration == new MotionVector(0, 1, 0),
             "calibration removes gyro bias without removing gravity or changing acceleration gain");
-        Check(session.TakeCalibration() is null, "completed calibration is persisted only once");
+        Check(session.Status.CalibrationSaving && session.TakeCalibration() is null, "only one save may be active at a time");
+        session.MarkCalibrationSaved(false);
+        Check(session.Status is { CalibrationSaveFailed: true, CalibrationSaved: false } && session.TakeCalibration() is null,
+            "failed writes keep the applied bias without reporting it as saved or spinning on retry");
         Check(session.BeginCalibration(), "repeat calibration can replace a prior result");
+        Check(session.TakeCalibration(force: true) == calibration, "a new calibration cannot orphan the previous unsaved bias on disconnect");
+        session.MarkCalibrationSaved(true);
+        Check(session.Status is { CalibrationSaved: true, CalibrationSaveFailed: false } && session.TakeCalibration() is null,
+            "successful retry clears the pending write");
         for (uint i = 146; i <= 160; i++) { now += Stopwatch.Frequency * 15 / 1000; session.Submit(Sample(i, i % 2 == 0 ? (short)1000 : (short)-1000), now); }
         Check(session.Status.Calibrating && session.Status.Progress == 0 && session.TakeCalibration() is null,
             "motion during calibration resets the stable window instead of becoming a new bias");
@@ -119,7 +128,25 @@ internal static class MotionChecks
         Check(session.Submit(Sample(0), ++now) && session.Output!.Gyroscope.Length < 1e-8, "fresh resumed input keeps the good bias and uses a new time epoch");
         var restored = new MotionSession(calibration, () => now);
         restored.Submit(Sample(0), now);
-        Check(restored.Status.Calibrated && restored.Output!.Gyroscope.Length < 1e-8, "persisted bias can initialize the next physical session");
+        Check(restored.Status.Calibrated && restored.Status.CalibrationSaved && restored.Output!.Gyroscope.Length < 1e-8,
+            "persisted bias can initialize the next physical session");
+        restored.BeginCalibration();
+        for (uint i = 1; i <= 145; i++) { now += Stopwatch.Frequency * 15 / 1000; restored.Submit(Sample(i), now); }
+        Check(restored.TakeCalibration() is not null, "the first result is being persisted");
+        restored.BeginCalibration();
+        for (uint i = 146; i <= 290; i++) { now += Stopwatch.Frequency * 15 / 1000; restored.Submit(Sample(i, gx: 35), now); }
+        restored.MarkCalibrationSaved(true);
+        Check(!restored.Status.CalibrationSaved && restored.TakeCalibration() is { } replacement && Near(replacement.X, 2.45),
+            "a late acknowledgement cannot mark a newer bias as saved");
+        for (int i = 1; i <= 3; i++) {
+            restored.MarkCalibrationSaved(false);
+            Check(restored.TakeCalibration() is null, "no immediate retry after a disk error");
+            now += i * Stopwatch.Frequency;
+            Check(restored.TakeCalibration().HasValue == (i < 3), "automatic calibration retries are delayed and bounded");
+        }
+        Check(restored.TakeCalibration(force: true) is not null, "teardown can make a last attempt after the retry budget expires");
+        restored.MarkCalibrationSaved(true);
+        Check(restored.Status.CalibrationSaved, "last save succeeded after disk access recovered");
         var settings = AppSettings.FromJson("{}");
         Check(settings.DualSenseMotionEnabled && settings.MotionCalibration is null, "existing settings gain enhanced-only sensor input with no invented calibration");
         settings.MotionCalibration = new(" aa:bb:cc:dd:ee:ff ", calibration!.Value);

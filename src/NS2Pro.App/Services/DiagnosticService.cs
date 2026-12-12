@@ -12,6 +12,7 @@ internal static class DiagnosticService
     public static async Task<string> CollectAsync(AppSettings settings, ControllerService controller,
         EnhancementService enhancement, IEnumerable<string> logs)
     {
+        var state = controller.Presentation;
         var metrics = controller.Performance;
         var stream = controller.InputStream;
         var copy = new StringBuilder()
@@ -19,8 +20,9 @@ internal static class DiagnosticService
             .AppendLine($"采集时间：{DateTimeOffset.Now:O}")
             .AppendLine($"系统：{Environment.OSVersion} · {RuntimeInformation.OSArchitecture}")
             .AppendLine($"构建：{FileVersionInfo.GetVersionInfo(Environment.ProcessPath!).ProductVersion}")
-            .AppendLine($"状态：{controller.Info}")
-            .AppendLine($"选择模式：{settings.RequestedOutput} · 本次模式：{controller.ActiveOutputMode}")
+            .AppendLine($"状态：{state.Info}")
+            .AppendLine($"选择模式：{state.Requested} · {state.OutputTitle}：{state.OutputLabel} · 下一步：{state.Info.ActionText}")
+            .AppendLine($"音频保护：{state.AudioWarning ?? "无警告"}")
             .AppendLine($"布局：{settings.Layout} · 死区：{settings.Deadzone:P0} · 震动：{settings.RumbleEnabled}/{settings.RumbleStrength:P0}")
             .AppendLine($"增强管理：{settings.ManageHapticBackend} · 端口：{EnhancementService.Port(settings)}")
             .AppendLine($"组件目标版本：VIIPER {EnhancementComponents.BackendVersion} · USBIP {EnhancementComponents.DriverVersion}")

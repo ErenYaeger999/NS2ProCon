@@ -1,7 +1,14 @@
 param([Parameter(Mandatory = $true)][string]$PublishDirectory, [string]$ReportDirectory = '')
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'release-files.ps1')
 $ns2Directory = (Resolve-Path -LiteralPath $PublishDirectory).Path.TrimEnd('\', '/')
 $ns2Checks = [Collections.Generic.List[string]]::new()
+$ns2ReportFolder = if ($ReportDirectory) { $ReportDirectory } else { Join-Path (Split-Path -Parent $ns2Directory) 'release' }
+Assert-OutsideReleaseDirectory $ns2Directory $ns2ReportFolder
+$ns2Manifest = Get-Content -LiteralPath (Join-Path $ns2Directory 'release-manifest.json') -Raw | ConvertFrom-Json
+Assert-ReleaseInventory $ns2Directory $ns2Manifest.Files
+$ns2Checks.Add("All $($ns2Manifest.Files.Count) payload files exactly match the inventory, sizes and SHA-256")
+$ns2Checks.Add('No personal settings, session logs, links or development files are shipped')
 foreach ($ns2Required in @('NS2Pro.exe','NS2Pro.dll','NS2Pro.Core.dll','NS2Pro.pri','NS2Pro.runtimeconfig.json','hostfxr.dll','coreclr.dll','Microsoft.UI.Xaml.dll','Microsoft.WindowsAppRuntime.dll','LICENSE.txt','ViGEmClient.dll','Assets\App.ico','Assets\App.png','Assets\App.svg','Licenses\ViGEmClient.txt','Licenses\vgamepad.txt','Licenses\ViGEmBus.txt','Licenses\WindowsSDK.rtf','Licenses\Packages\microsoft.netcore.app.runtime.win-x64\LICENSE.TXT','Prerequisites\manifest.json','使用说明.txt')) {
     if (-not (Test-Path -LiteralPath (Join-Path $ns2Directory $ns2Required) -PathType Leaf)) { throw "Missing release file: $ns2Required" }
 }
@@ -18,17 +25,6 @@ foreach ($ns2Unused in @('onnxruntime.dll','DirectML.dll','Microsoft.Windows.AI.
     if (Test-Path -LiteralPath (Join-Path $ns2Directory $ns2Unused)) { throw "Unused SDK component in release: $ns2Unused. Use a fresh publish directory." }
 }
 $ns2Checks.Add('Unused SDK AI, ML, Search, Widgets and DWrite components are absent')
-foreach ($ns2Forbidden in @('settings.json','session.log','.env','Start-PC.cmd')) {
-    if (Test-Path -LiteralPath (Join-Path $ns2Directory $ns2Forbidden)) { throw "Personal or development file in release: $ns2Forbidden" }
-}
-$ns2Checks.Add('No user settings or session logs are shipped')
-$ns2Manifest = Get-Content -LiteralPath (Join-Path $ns2Directory 'release-manifest.json') -Raw | ConvertFrom-Json
-foreach ($ns2Entry in $ns2Manifest.Files) {
-    $ns2FilePath = [IO.Path]::GetFullPath((Join-Path $ns2Directory $ns2Entry.Path))
-    if (-not $ns2FilePath.StartsWith($ns2Directory + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) { throw 'Release inventory contains an out-of-folder path' }
-    if (-not (Test-Path -LiteralPath $ns2FilePath) -or (Get-FileHash -LiteralPath $ns2FilePath -Algorithm SHA256).Hash -ne $ns2Entry.Sha256) { throw "Release file checksum mismatch: $($ns2Entry.Path)" }
-}
-$ns2Checks.Add("All $($ns2Manifest.Files.Count) inventoried payload files match SHA-256")
 $ns2Prereqs = Get-Content -LiteralPath (Join-Path $ns2Directory 'Prerequisites\manifest.json') -Raw | ConvertFrom-Json
 foreach ($ns2Dependency in $ns2Prereqs) {
     $ns2Installer = Join-Path $ns2Directory "Prerequisites\$($ns2Dependency.file)"
@@ -55,7 +51,6 @@ $ns2Result = [pscustomobject]@{
     AppSignature = (Get-AuthenticodeSignature -LiteralPath (Join-Path $ns2Directory 'NS2Pro.exe')).Status.ToString()
     RemainingValidation = @('Final visual and controller regression on the release payload','Clean Windows 10 x64 install and first BLE connection','Clean Windows 11 x64 install and first BLE connection','Driver installation on a machine without ViGEmBus','Publisher code signing before broad public distribution')
 }
-$ns2ReportFolder = if ($ReportDirectory) { $ReportDirectory } else { Join-Path (Split-Path -Parent $ns2Directory) 'release' }
 New-Item -ItemType Directory -Path $ns2ReportFolder -Force | Out-Null
 $ns2Result | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $ns2ReportFolder "NS2Pro-$($ns2Manifest.Version)-check-report.json") -Encoding utf8
 Write-Output "PASS: $($ns2Checks.Count) release checks ($($ns2Manifest.Files.Count) payload files)."
