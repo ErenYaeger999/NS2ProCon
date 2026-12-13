@@ -9,7 +9,7 @@ using NS2Pro.Core;
 namespace NS2Pro.App.Services;
 
 // Optional, separately installed backend. No GPL library or executable is linked or bundled.
-// Wire facts: hbashton/VIIPER VPCM V5, dualsensecombinedaudioduplexv5 (33-byte input).
+// DualSense uses VPCM V5. Nintendo uses the fixed-size ns2pro stream.
 public sealed class ViiperGamepad : IGameOutput
 {
     private readonly object gate = new();
@@ -18,9 +18,10 @@ public sealed class ViiperGamepad : IGameOutput
     private readonly Stream channel;
     private readonly CancellationTokenSource cancellation = new();
     private readonly Task reader, writer;
-    private readonly DualSenseInputBuffer inputs = new();
+    private readonly ViiperInputBuffer inputs = new();
     private readonly SemaphoreSlim wake = new(0, 1);
     private readonly int refreshMilliseconds;
+    private readonly bool nintendo;
     private TaskCompletionSource? shutdown;
     private long rumbleCommands, rumbleStops, nativeBlocks, nativeActiveBlocks;
     private volatile Exception? failure;
@@ -30,13 +31,16 @@ public sealed class ViiperGamepad : IGameOutput
     public event Action<HapticFrame>? NativeHaptics;
     public event Action<long>? InputForwarded;
     public string FeedbackSummary {
-        get { lock (gate) return $"本次增强反馈：普通指令 {Interlocked.Read(ref rumbleCommands)} 次 · 停止 {Interlocked.Read(ref rumbleStops)} 次 · 原生采样 {Interlocked.Read(ref nativeBlocks)} 块 · 非零 {Interlocked.Read(ref nativeActiveBlocks)} 块 · 过期或超限的按键变化 {inputs.Discarded} 次"; }
+        get { lock (gate) return nintendo ?
+            $"Nintendo HD 震动 · 指令 {Interlocked.Read(ref rumbleCommands)} 次 · 停止 {Interlocked.Read(ref rumbleStops)} 次 · 过期或超限的按键变化 {inputs.Discarded} 次" :
+            $"PlayStation 触觉 · 普通指令 {Interlocked.Read(ref rumbleCommands)} 次 · 停止 {Interlocked.Read(ref rumbleStops)} 次 · 原生采样 {Interlocked.Read(ref nativeBlocks)} 块 · 非零 {Interlocked.Read(ref nativeActiveBlocks)} 块 · 过期或超限的按键变化 {inputs.Discarded} 次"; }
     }
 
-    internal ViiperGamepad(int port, int bus, TcpClient connection, Stream channel, int refreshMilliseconds = 8)
+    internal ViiperGamepad(int port, int bus, TcpClient connection, Stream channel, int refreshMilliseconds = 8, bool nintendo = false)
     {
         this.port = port; this.bus = bus; this.connection = connection; this.channel = channel;
         this.refreshMilliseconds = refreshMilliseconds;
+        this.nintendo = nintendo;
         reader = Task.Run(ReadAsync); writer = Task.Run(WriteAsync);
     }
 
@@ -48,7 +52,7 @@ public sealed class ViiperGamepad : IGameOutput
         return "VIIPER " + (result.RootElement.TryGetProperty("version", out var version) ? version.GetString() : "版本未知");
     }
 
-    public static async Task<ViiperGamepad> CreateAsync(int port, CancellationToken token, Action? onAttached = null)
+    public static async Task<ViiperGamepad> CreateAsync(int port, CancellationToken token, Action? onAttached = null, bool nintendo = false)
     {
         await ProbeAsync(port, token);
         int bus = 0;
@@ -56,18 +60,19 @@ public sealed class ViiperGamepad : IGameOutput
         Stream? channel = null;
         try {
             using (var created = await CommandAsync(port, "bus/create", token)) bus = created.RootElement.GetProperty("busId").GetInt32();
-            if (bus <= 0) throw new IOException("触觉后端返回无效的设备总线");
-            using var device = await CommandAsync(port, $"bus/{bus}/add {{\"type\":\"{DualSenseWire.DeviceType}\"}}", token);
+            if (bus <= 0) throw new IOException("VIIPER 后端返回无效的设备总线");
+            string type = nintendo ? SwitchProWire.DeviceType : DualSenseWire.DeviceType;
+            using var device = await CommandAsync(port, $"bus/{bus}/add {{\"type\":\"{type}\"}}", token);
             // Windows can select the new audio endpoint while the stream handshake is in flight.
             onAttached?.Invoke();
             string? id = device.RootElement.GetProperty("devId").GetString();
-            if (string.IsNullOrEmpty(id) || !id.All(char.IsAsciiDigit)) throw new IOException("触觉后端返回无效的设备编号");
+            if (string.IsNullOrEmpty(id) || !id.All(char.IsAsciiDigit)) throw new IOException("VIIPER 后端返回无效的设备编号");
             stream = new TcpClient { NoDelay = true };
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token); timeout.CancelAfter(TimeSpan.FromSeconds(5));
             await stream.ConnectAsync(IPAddress.Loopback, port, timeout.Token);
             channel = await BackendAccess.OpenAsync(stream, port, timeout.Token);
             await channel.WriteAsync(Encoding.UTF8.GetBytes($"bus/{bus}/{id}\0"), timeout.Token);
-            return new(port, bus, stream, channel);
+            return new(port, bus, stream, channel, nintendo: nintendo);
         } catch {
             channel?.Dispose();
             stream?.Dispose();
@@ -78,13 +83,19 @@ public sealed class ViiperGamepad : IGameOutput
 
     public void Update(XboxReport report, long receivedAt = 0) => UpdateFrame(report, null, receivedAt);
 
-    public void UpdateFrame(XboxReport report, MotionState? sample, long receivedAt)
+    public void UpdateInput(ControllerInput input, MotionState? sample, long receivedAt) =>
+        QueueFrame(input.Xbox, sample, receivedAt, nintendo ? input.NintendoButtons : 0);
+
+    public void UpdateFrame(XboxReport report, MotionState? sample, long receivedAt) =>
+        QueueFrame(report, sample, receivedAt, 0);
+
+    private void QueueFrame(XboxReport report, MotionState? sample, long receivedAt, uint nativeButtons)
     {
-        if (failure is not null) throw new IOException("实验性触觉后端已断开，请断开后重试或切回 Xbox 兼容模式", failure);
+        if (failure is not null) throw new IOException("VIIPER 后端已断开，请断开后重试或切回 Xbox 兼容模式", failure);
         lock (gate) {
             if (disposed != 0) return;
             long now = Stopwatch.GetTimestamp();
-            bool changed = inputs.Update(report, receivedAt, now);
+            bool changed = inputs.Update(report, receivedAt, now, nativeButtons);
             if (sample is not null) changed |= inputs.UpdateMotion(sample, now);
             if (changed) WakeWriter();
         }
@@ -114,7 +125,7 @@ public sealed class ViiperGamepad : IGameOutput
             while (!cancellation.IsCancellationRequested) {
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation.Token);
                 timeout.CancelAfter(TimeSpan.FromSeconds(2));
-                DualSenseInputBuffer.Frame frame;
+                ViiperInputBuffer.Frame frame;
                 TaskCompletionSource? stopping;
                 ValueTask writing;
                 lock (gate) {
@@ -123,7 +134,8 @@ public sealed class ViiperGamepad : IGameOutput
                     stopping = shutdown;
                     wake.Wait(0);
                     frame = inputs.Take(Stopwatch.GetTimestamp());
-                    var packet = DualSenseWire.Encode(1, sequence++, DualSenseWire.Input(frame.Report, frame.Motion));
+                    var packet = nintendo ? SwitchProWire.Input(frame.NativeButtons, frame.Report, frame.Motion) :
+                        DualSenseWire.Encode(1, sequence++, DualSenseWire.Input(frame.Report, frame.Motion));
                     writing = channel.WriteAsync(packet, timeout.Token);
                 }
                 await writing;
@@ -138,13 +150,26 @@ public sealed class ViiperGamepad : IGameOutput
         catch (Exception error) { Fail(error); }
     }
 
+    private async Task ReadNintendoAsync()
+    {
+        var buffer = new byte[SwitchProWire.FeedbackSize];
+        while (!cancellation.IsCancellationRequested) {
+            await channel.ReadExactlyAsync(buffer, cancellation.Token);
+            if (SwitchProWire.Feedback(buffer) is not { } frame) continue;
+            Interlocked.Increment(ref rumbleCommands);
+            if (frame.IsSilent) Interlocked.Increment(ref rumbleStops);
+            NativeHaptics?.Invoke(frame);
+        }
+    }
+
     private async Task ReadAsync()
     {
         uint? previous = null;
-        var processor = new DualSenseHaptics();
         long lastMedia = 0;
         bool hadAudio = false;
         try {
+            if (nintendo) { await ReadNintendoAsync(); return; }
+            var processor = new DualSenseHaptics();
             var stream = channel;
             while (!cancellation.IsCancellationRequested) {
                 byte[] header = new byte[DualSenseWire.HeaderSize];
@@ -160,7 +185,7 @@ public sealed class ViiperGamepad : IGameOutput
                 else if (type == 0x83 && payload.Length == 2 + DualSenseWire.FeedbackSize + 1920 &&
                     BinaryPrimitives.ReadUInt16LittleEndian(payload) == DualSenseWire.FeedbackSize) offset = 2;
                 else if (type == 0x85 && payload.Length == 9) continue;
-                else throw new InvalidDataException("触觉后端的反馈格式不兼容；需要提供 VPCM V5 的 VIIPER 版本");
+                else throw new InvalidDataException("VIIPER 后端的反馈格式不兼容；需要提供 VPCM V5 的 VIIPER 版本");
                 if (type == 0x81) {
                     // V5 compact motors are cumulative caches, even after the game restores
                     // audio haptics. Only exact USB output commands carry current enables.
@@ -176,7 +201,7 @@ public sealed class ViiperGamepad : IGameOutput
                 }
                 int carrier = offset + 76;
                 if (payload[carrier] != 0x36 || payload[carrier + 76] != 0x92 || payload[carrier + 77] != 64)
-                    throw new InvalidDataException("触觉后端没有有效的原生触觉采样");
+                    throw new InvalidDataException("VIIPER 后端没有有效的原生触觉采样");
                 if (lastMedia != 0 && Stopwatch.GetElapsedTime(lastMedia).TotalMilliseconds > 100) { processor.Reset(); hadAudio = false; }
                 lastMedia = Stopwatch.GetTimestamp();
                 var frame = processor.Process(payload.AsSpan(carrier + 78, 64));
@@ -210,16 +235,16 @@ public sealed class ViiperGamepad : IGameOutput
             byte[] buffer = new byte[2048];
             int read;
             while ((read = await stream.ReadAsync(buffer, timeout.Token).ConfigureAwait(false)) != 0) {
-                if (body.Length + read > 65536) throw new IOException("触觉后端响应过大");
+                if (body.Length + read > 65536) throw new IOException("VIIPER 后端响应过大");
                 body.Write(buffer, 0, read);
             }
             var json = JsonDocument.Parse(body.ToArray());
             if (json.RootElement.TryGetProperty("status", out _)) {
-                json.Dispose(); throw new IOException("触觉后端拒绝请求，请检查版本、localhost 访问及 USBIP 驱动");
+                json.Dispose(); throw new IOException("VIIPER 后端拒绝请求，请检查版本、localhost 访问及 USBIP 驱动");
             }
             return json;
         } catch (SocketException error) {
-            throw new IOException("未找到本地 VIIPER。请先启动兼容的 V5 后端，或改回 Xbox 兼容模式。", error);
+            throw new IOException("未找到本地 VIIPER。请先启动兼容的后端，或改回 Xbox 兼容模式。", error);
         }
     }
 
@@ -244,22 +269,23 @@ public sealed class ViiperGamepad : IGameOutput
 
 /// <summary>Accessed under the output lock. Preserve short digital transitions without
 /// replaying a stale trajectory when the backend stalls.</summary>
-internal sealed class DualSenseInputBuffer
+internal sealed class ViiperInputBuffer
 {
     internal const int Capacity = 16;
     internal const int MaxAgeMilliseconds = 125;
-    internal readonly record struct Frame(XboxReport Report, MotionState? Motion, long ReceivedAt, long Generation);
+    internal readonly record struct Frame(XboxReport Report, MotionState? Motion, long ReceivedAt, long Generation, uint NativeButtons = 0);
     private readonly Queue<(Frame State, long QueuedAt)> pending = new(Capacity);
     private Frame latest;
     private bool resetPending;
     private MotionState? motion;
     internal bool HasPending => resetPending || pending.Count != 0;
     internal long Discarded { get; private set; }
-    internal bool Update(XboxReport report, long receivedAt, long now)
+    internal bool Update(XboxReport report, long receivedAt, long now, uint nativeButtons = 0)
     {
         var previous = latest.Report;
-        latest = new(report, null, receivedAt, latest.Generation + 1);
-        if (previous.Buttons == report.Buttons && previous.LeftTrigger == report.LeftTrigger &&
+        bool sameNative = latest.NativeButtons == nativeButtons;
+        latest = new(report, null, receivedAt, latest.Generation + 1, nativeButtons);
+        if (sameNative && previous.Buttons == report.Buttons && previous.LeftTrigger == report.LeftTrigger &&
             previous.RightTrigger == report.RightTrigger) {
             // A queued edge already carries the newest axes. Do not accelerate
             // playback of buffered taps with a stream of analog updates.

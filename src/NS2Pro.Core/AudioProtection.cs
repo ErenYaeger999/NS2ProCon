@@ -42,7 +42,7 @@ public static class AudioProtection
                 var node = await readNode(instance, token).ConfigureAwait(false);
                 if (string.Equals(node.Service, "usbip2_ude", StringComparison.OrdinalIgnoreCase)) {
                     if (selected != Guid.Empty && selected != candidate.Container)
-                        throw new IOException("检测到多个新增虚拟 DualSense，无法确认本次音频设备。");
+                        throw new IOException("检测到多个同类型的新增虚拟手柄，无法确认本次设备。");
                     selected = candidate.Container;
                     break;
                 }

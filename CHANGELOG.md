@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.1.0 — 2026-12-13
+
+- 新增 **Nintendo Switch 2 Pro 输出（实验）**。支持有线二代 Pro 的游戏可直接识别原生键位，未映射的 GL / GR 保持独立。六轴和 [HD 震动](docs/haptics.md) 取决于游戏支持，震动反馈可保留左右各 1 至 3 个样本。
+- 在「连接指南」或「连接总览」选择游戏识别的手柄。按键映射页显示布局名称和实际输出，Xbox 与 PlayStation 分别记住布局，Nintendo 固定为原生布局。
+- 「原生触觉增强」更名为 PlayStation DualSense。两种实验输出共用 [VIIPER 和 USBIP](docs/enhancement-setup.md)，只有 DualSense 使用虚拟音频设备。Nintendo 检测失败会保留选择，DualSense 临时回退到 Xbox 时会显示当前输出。
+- 仅使用 Nintendo 或 PlayStation 时，首次安装可跳过 Xbox 驱动。升级保留已有驱动，缺少的组件可在「连接指南」补装。
+
+详见[二代 Pro 识别实测与验证范围](docs/release-1.1.0.md)。
+
 ## 1.0.0 — 2026-12-12
 
 - GL / GR 背键可分别映射到 16 个按键之一，支持直接录入。设置保存在电脑上，不改变主机配置。

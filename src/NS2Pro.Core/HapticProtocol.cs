@@ -1,10 +1,20 @@
 namespace NS2Pro.Core;
 
 // Frequencies are Nintendo protocol codes, not a promise of measured actuator Hz.
+internal readonly record struct HapticSample(double LowAmplitude, double HighAmplitude,
+    ushort LowFrequency, ushort HighFrequency)
+{
+    public bool IsSilent => !(double.IsFinite(LowAmplitude) && LowAmplitude > 0) && !(double.IsFinite(HighAmplitude) && HighAmplitude > 0);
+}
+
 public readonly record struct HapticMotor(double LowAmplitude, double HighAmplitude,
     ushort LowFrequency = HapticProtocol.LowCarrierCode, ushort HighFrequency = HapticProtocol.HighCarrierCode)
 {
-    public bool IsSilent => !(double.IsFinite(LowAmplitude) && LowAmplitude > 0) && !(double.IsFinite(HighAmplitude) && HighAmplitude > 0);
+    internal HapticSample First => new(LowAmplitude, HighAmplitude, LowFrequency, HighFrequency);
+    internal HapticSample? Second { get; init; }
+    internal HapticSample? Third { get; init; }
+    internal int SampleCount => Third.HasValue ? 3 : Second.HasValue ? 2 : 1;
+    public bool IsSilent => First.IsSilent && Second is not { IsSilent: false } && Third is not { IsSilent: false };
 }
 
 public readonly record struct HapticFrame(HapticMotor Left, HapticMotor Right)
@@ -69,13 +79,20 @@ public static class HapticProtocol
 
     private static void WriteMotor(Span<byte> output, HapticMotor motor, byte sequence, double strength)
     {
-        output[0] = (byte)(0x50 | (sequence & 15)); // enabled, one operation, 4-bit sequence
-        ulong value = (ulong)(uint)Math.Clamp((int)motor.LowFrequency, 0, 511) |
-            ((ulong)Amplitude(motor.LowAmplitude, strength) << 10) |
-            ((ulong)(uint)Math.Clamp((int)motor.HighFrequency, 0, 511) << 20) |
-            ((ulong)Amplitude(motor.HighAmplitude, strength) << 30);
-        for (int i = 0; i < 5; i++) output[i + 1] = (byte)(value >> (8 * i));
-        // Two unused operations remain zero. No pairing, flash, LED or wake commands.
+        // Each side has its own count. BLE owns the sequence and unused slots stay zero.
+        output[0] = (byte)(0x40 | (motor.SampleCount << 4) | (sequence & 15));
+        WriteSample(output[1..6], motor.First, strength);
+        if (motor.Second is { } second) WriteSample(output[6..11], second, strength);
+        if (motor.Third is { } third) WriteSample(output[11..16], third, strength);
+    }
+
+    private static void WriteSample(Span<byte> output, HapticSample sample, double strength)
+    {
+        ulong value = (ulong)(uint)Math.Clamp((int)sample.LowFrequency, 0, 511) |
+            ((ulong)Amplitude(sample.LowAmplitude, strength) << 10) |
+            ((ulong)(uint)Math.Clamp((int)sample.HighFrequency, 0, 511) << 20) |
+            ((ulong)Amplitude(sample.HighAmplitude, strength) << 30);
+        for (int i = 0; i < 5; i++) output[i] = (byte)(value >> (8 * i));
     }
 
     private static int Amplitude(double amplitude, double strength) =>

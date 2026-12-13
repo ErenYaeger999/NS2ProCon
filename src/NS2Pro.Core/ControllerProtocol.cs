@@ -18,7 +18,11 @@ public struct XboxReport
 }
 
 public sealed record ControllerInput(XboxReport Xbox, Stick Left, Stick Right, Stick UnfilteredLeft, Stick UnfilteredRight,
-    byte RightButtons, byte LeftButtons, byte ExtraButtons, int BatteryPercent, bool IsCharging = false, bool HasExternalPower = false);
+    byte RightButtons, byte LeftButtons, byte ExtraButtons, int BatteryPercent, bool IsCharging = false, bool HasExternalPower = false)
+{
+    // Native 0x09 bit order after rear assignments, before Xbox/PS face layout.
+    public uint NintendoButtons { get; init; }
+}
 
 /// <summary>Pure protocol code. No radio, pairing or flash write operations.</summary>
 public static class ControllerProtocol
@@ -94,9 +98,9 @@ public static class ControllerProtocol
     }
 
     public static XboxReport PreviewButton(RearButtonTarget target, ButtonLayout layout) =>
-        MapButtons(0, 0, ButtonMask(target), layout);
+        MapButtons(ButtonMask(target), layout);
 
-    private static XboxReport MapButtons(int right, int left, int mapped, ButtonLayout layout)
+    private static int MergeButtons(int right, int left, int mapped)
     {
         right |= mapped & 0xff;
         int mappedLeft = mapped >> 8;
@@ -106,6 +110,12 @@ public static class ControllerProtocol
         if ((mappedLeft & vertical) != 0 && (left & vertical) == vertical) left &= ~vertical;
         if ((mappedLeft & horizontal) != 0 && (left & horizontal) == horizontal) left &= ~horizontal;
 
+        return right | (left << 8);
+    }
+
+    private static XboxReport MapButtons(int merged, ButtonLayout layout)
+    {
+        int right = merged & 0xff, left = merged >> 8;
         ushort buttons = 0;
         // Report 0x09: B/A/Y/X = bits 0/1/2/3. XInput: A/B/X/Y = 12/13/14/15.
         ReadOnlySpan<ushort> face = layout == ButtonLayout.Labels ?
@@ -135,7 +145,12 @@ public static class ControllerProtocol
         int mapped = 0;
         if ((extra & 0x08) != 0) mapped |= ButtonMask(rear.GL);
         if ((extra & 0x04) != 0) mapped |= ButtonMask(rear.GR);
-        var report = MapButtons(right, left, mapped, layout);
+        int merged = MergeButtons(right, left, mapped);
+        var report = MapButtons(merged, layout);
+        // Bound paddles replace their native bit. Unbound ones remain visible to Nintendo clients.
+        int nativeExtra = extra & 0x1f;
+        if (rear.GL != RearButtonTarget.None) nativeExtra &= ~0x08;
+        if (rear.GR != RearButtonTarget.None) nativeExtra &= ~0x04;
         var ls = Normalize(UnpackStick(data[5..]), leftCalibration, deadzone);
         var rs = Normalize(UnpackStick(data[8..]), rightCalibration, deadzone);
         report.LeftX = (short)Math.Round(ls.X * 32767); report.LeftY = (short)Math.Round(ls.Y * 32767);
@@ -145,7 +160,7 @@ public static class ControllerProtocol
             // Pro report Power Info: bit 0 = external power, bit 1 = charging, bits 2–5 = level.
             // https://github.com/ndeadly/switch2_controller_research/blob/master/hid_reports.md#input-report-0x09
             right, left, extra, Math.Clamp(((data[1] >> 2) & 15) * 10, 0, 100),
-            (data[1] & 2) != 0, (data[1] & 1) != 0);
+            (data[1] & 2) != 0, (data[1] & 1) != 0) { NintendoButtons = (uint)(merged | (nativeExtra << 16)) };
     }
 
     public static byte[] CalibrationReadRequest(uint address)

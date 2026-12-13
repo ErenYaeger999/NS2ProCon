@@ -84,7 +84,7 @@ internal sealed class EnhancedAudioGuard : IAsyncDisposable
             policy = new(defaults);
             using (var startup = CancellationTokenSource.CreateLinkedTokenSource(stop.Token)) {
                 startup.CancelAfter(TimeSpan.FromSeconds(5));
-                Before = await DualSenseDiscovery.CaptureAsync(startup.Token);
+                Before = await VirtualPadDiscovery.CaptureAsync(startup.Token);
             }
             initialized.TrySetResult();
             long start = await attached.Task.WaitAsync(stop.Token);
@@ -172,13 +172,13 @@ internal sealed class EnhancedAudioGuard : IAsyncDisposable
     private async Task<Guid> FindContainerAsync(WindowsAudioDefaults audio, long start)
     {
         while (Stopwatch.GetElapsedTime(start).TotalSeconds < 15) {
-            var candidate = await DualSenseDiscovery.FindNewAsync(Before, stop.Token);
+            var candidate = await VirtualPadDiscovery.FindNewAsync(Before, stop.Token);
             if (candidate != Guid.Empty) {
                 // Require the same sole USBIP device across two scans, including one
                 // after an audio endpoint in that container has appeared.
                 await Task.Delay(250, stop.Token);
                 if (audio.Endpoints().Any(item => item.Container == candidate))
-                    return AudioProtection.ConfirmContainer(candidate, await DualSenseDiscovery.FindNewAsync(Before, stop.Token));
+                    return AudioProtection.ConfirmContainer(candidate, await VirtualPadDiscovery.FindNewAsync(Before, stop.Token));
             }
             await Task.Delay(100, stop.Token);
         }
@@ -198,7 +198,7 @@ internal sealed class EnhancedAudioGuard : IAsyncDisposable
             var token = cancellation.Token;
             var targets = OwnedEndpoints.Where(e => e.Flow == AudioFlow.Render && e.Active).ToArray();
             if (!outputStable || targets.Length != 1 || token.IsCancellationRequested ||
-                await DualSenseDiscovery.FindNewAsync(Before, token) != container) return;
+                await VirtualPadDiscovery.FindNewAsync(Before, token) != container) return;
             restored = await AudioOutputRefresh.RunAsync(targets[0].Id, audio.ReadDefaults, audio.TryChangeDefault, token);
             log(restored ? "已按用户请求重新切换并核对默认输出" : "未能确认手动重切结果，请检查 Windows 声音设置");
         } catch (OperationCanceledException) { }

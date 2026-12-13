@@ -11,23 +11,23 @@ internal static class EnhancementChecks
         int passed = 0;
         void Check(bool condition, string message) { if (!condition) throw new Exception("Enhancement: " + message); passed++; }
         var old = AppSettings.FromJson("{\"OutputMode\":1,\"ViiperPort\":4567}");
-        Check(!old.ManageHapticBackend && old.ViiperPort == 4567 && old.PreferNativeHaptics,
+        Check(!old.ManageHapticBackend && old.ViiperPort == 4567 && old.RequestedOutput == GameOutputMode.DualSenseExperimental,
             "existing external backend settings and enhancement preference survive upgrade");
         Check(AppSettings.FromJson("{}").ManageHapticBackend && new AppSettings().RequestedOutput == GameOutputMode.Xbox,
             "new installs keep Xbox as the default and opt into managed components only on demand");
         Check(AppSettings.FromJson("{\"OutputMode\":1,\"ManageHapticBackend\":true}").ManageHapticBackend,
             "explicit managed selection is not migrated to external ownership");
         Check(AppSettings.FromJson("null").RequestedOutput == GameOutputMode.Xbox, "null settings recover without property lookup failure");
-        var pending = new AppSettings { PreferNativeHaptics = true };
+        var pending = new AppSettings { RequestedOutput = NS2Pro.App.Services.GameOutputMode.DualSenseExperimental };
         string pendingJson = System.Text.Json.JsonSerializer.Serialize(pending);
-        Check(AppSettings.FromJson(pendingJson).PreferNativeHaptics && !pendingJson.Contains("OutputMode"),
+        Check(AppSettings.FromJson(pendingJson).RequestedOutput == GameOutputMode.DualSenseExperimental && !pendingJson.Contains("OutputMode"),
             "only the user's preference survives reboot, not the previous session's effective output");
-        bool enhanced = await NS2Pro.Core.ConnectionPreparation.RunAsync(old.PreferNativeHaptics, _ => Task.CompletedTask,
+        bool enhanced = await NS2Pro.Core.ConnectionPreparation.RunAsync(old.RequestedOutput == GameOutputMode.DualSenseExperimental, _ => Task.CompletedTask,
             _ => Task.FromResult(false), _ => Task.CompletedTask, default);
         var migrated = AppSettings.FromJson(System.Text.Json.JsonSerializer.Serialize(old));
         Check(!enhanced && migrated.RequestedOutput == GameOutputMode.DualSenseExperimental && !migrated.ManageHapticBackend,
             "failed backend check and Xbox fallback cannot revoke a migrated enhancement preference");
-        migrated.PreferNativeHaptics = false;
+        migrated.RequestedOutput = NS2Pro.App.Services.GameOutputMode.Xbox;
         Check(AppSettings.FromJson(System.Text.Json.JsonSerializer.Serialize(migrated)).RequestedOutput == GameOutputMode.Xbox,
             "a legacy OutputMode cannot re-enable enhanced mode after the user turns it off");
         Check(EnhancementComponents.DriverVersion == "0.9.7.7" && EnhancementComponents.Driver.Url.Contains("/v.0.9.7.7/"),
@@ -60,6 +60,27 @@ internal static class EnhancementChecks
             Check(recovery.NextAction(true) == EnhancementAction.Check && recovery.ActionText(true) == "重新检测",
                 "recovery actions detect without installing even if old missing-component flags remain: " + phase);
         }
+        var idle = new ConnectionInfo(ConnectionPhase.Idle, "");
+        var nintendo = new ConnectionPresentation(idle, GameOutputMode.Switch2Pro, conflict, null);
+        Check(nintendo.RequiresSetup && !nintendo.NeedsXboxDriver && nintendo.PrimaryAction == "检查输出组件",
+            "incompatible USBIP routes Nintendo to setup without offering XInput");
+        var cancelledCheck = nintendo with { Enhancement = new(EnhancementPhase.Cancelled, "") };
+        Check(cancelledCheck.CanTryBackend && !cancelledCheck.RequiresSetup && cancelledCheck.PrimaryAction == "连接手柄",
+            "a cancelled preflight permits a new Nintendo connection");
+        var bluetooth = nintendo with { Info = new(ConnectionPhase.Error, "蓝牙关闭", Remedy: ConnectionRemedy.Bluetooth) };
+        Check(!bluetooth.NeedsBackendHelp && bluetooth.PrimaryAction == "打开蓝牙设置" && !bluetooth.OutputTitle.Contains("未就绪"),
+            "Bluetooth failure takes precedence over a cached backend conflict");
+        var driverFailure = new ConnectionInfo(ConnectionPhase.Error, "缺少 ViGEmBus", Remedy: ConnectionRemedy.Driver);
+        var blocked = new ConnectionPresentation(driverFailure, GameOutputMode.DualSenseExperimental, conflict, null);
+        Check(blocked.NeedsXboxDriver && blocked.NeedsBackendHelp && blocked.PrimaryAction == "检查 DualSense",
+            "PS remains the first repair path when both output choices fail");
+        var xboxOnly = blocked with { Requested = GameOutputMode.Xbox };
+        Check(xboxOnly.NeedsXboxDriver && !xboxOnly.NeedsBackendHelp && xboxOnly.PrimaryAction == "安装 Xbox 驱动",
+            "Xbox repair ignores a previous VIIPER error");
+        var stale = nintendo with { Info = new(ConnectionPhase.Error, "验证失败", Remedy: ConnectionRemedy.Enhancement),
+            Enhancement = new(EnhancementPhase.Ready, "已就绪") };
+        Check(stale.NeedsRecheck && !stale.BackendSummary.Contains("已就绪"),
+            "a successful preflight never overrides an attachment failure");
         var externalFailure = new EnhancementStatus(EnhancementPhase.Error, "");
         Check(externalFailure.NextAction(false) == EnhancementAction.UseManaged && externalFailure.ActionText(false).Contains("检测"),
             "external failure explicitly offers switching ownership and detection, not installation");

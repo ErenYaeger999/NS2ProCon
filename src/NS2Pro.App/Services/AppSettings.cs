@@ -3,7 +3,20 @@ using System.Text.Json;
 
 namespace NS2Pro.App.Services;
 
-public enum GameOutputMode { Xbox, DualSenseExperimental }
+public enum GameOutputMode { Xbox, DualSenseExperimental, Switch2Pro }
+
+internal static class GameOutputNames
+{
+    internal static string LayoutName(this GameOutputMode mode, ButtonLayout layout) =>
+        mode == GameOutputMode.Switch2Pro || layout == ButtonLayout.Labels ? "Nintendo" :
+        mode == GameOutputMode.DualSenseExperimental ? "PlayStation" : "Xbox";
+
+    internal static string Name(this GameOutputMode mode) => mode switch {
+        GameOutputMode.Switch2Pro => "Nintendo Switch 2 Pro",
+        GameOutputMode.DualSenseExperimental => "PlayStation DualSense",
+        _ => "Xbox 360"
+    };
+}
 
 public sealed class AppSettings
 {
@@ -28,7 +41,9 @@ public sealed class AppSettings
     public double RumbleStrength { get { lock (stateGate) return field; } set { lock (stateGate) field = value; } } = .65;
     public int ViiperPort { get { lock (stateGate) return field; } set { lock (stateGate) field = value; } } = 3242;
     public bool ManageHapticBackend { get { lock (stateGate) return field; } set { lock (stateGate) field = value; } } = true;
-    public bool PreferNativeHaptics { get { lock (stateGate) return field; } set { lock (stateGate) field = value; } }
+    public GameOutputMode RequestedOutput { get { lock (stateGate) return field; } set { lock (stateGate) field = value; } }
+    public ButtonLayout PlayStationLayout { get { lock (stateGate) return field; } set { lock (stateGate) field = value; } } = ButtonLayout.Positions;
+    public bool SwitchMotionEnabled { get { lock (stateGate) return field; } set { lock (stateGate) field = value; } } = true;
     public bool DualSenseMotionEnabled { get { lock (stateGate) return field; } set { lock (stateGate) field = value; } } = true;
     public MotionCalibrationProfile? MotionCalibration { get { lock (stateGate) return field; } set { lock (stateGate) field = value; } }
     public string LastControllerAddress {
@@ -38,7 +53,17 @@ public sealed class AppSettings
     public bool HasCompletedFirstConnection { get { lock (stateGate) return field; } set { lock (stateGate) field = value; } }
     public bool HasSeenConnectionGuide { get { lock (stateGate) return field; } set { lock (stateGate) field = value; } }
     public int ConnectionNoticeDismissCount { get { lock (stateGate) return field; } set { lock (stateGate) field = value; } }
-    internal GameOutputMode RequestedOutput => PreferNativeHaptics ? GameOutputMode.DualSenseExperimental : GameOutputMode.Xbox;
+    internal ButtonLayout LayoutFor(GameOutputMode mode) => mode switch {
+        GameOutputMode.Switch2Pro => ButtonLayout.Labels,
+        GameOutputMode.DualSenseExperimental => PlayStationLayout,
+        _ => Layout
+    };
+
+    internal bool MotionEnabled(GameOutputMode mode) => mode switch {
+        GameOutputMode.Switch2Pro => SwitchMotionEnabled,
+        GameOutputMode.DualSenseExperimental => DualSenseMotionEnabled,
+        _ => false
+    };
     internal bool ShouldShowConnectionGuide => !HasSeenConnectionGuide && !HasCompletedFirstConnection;
     internal bool ShouldShowConnectionNotice => ConnectionNoticeDismissCount < 3;
 
@@ -49,6 +74,8 @@ public sealed class AppSettings
         HasSeenConnectionGuide |= HasCompletedFirstConnection;
         ConnectionNoticeDismissCount = Math.Clamp(ConnectionNoticeDismissCount, 0, 3);
         if (!Enum.IsDefined(Layout)) Layout = ButtonLayout.Labels;
+        if (!Enum.IsDefined(PlayStationLayout)) PlayStationLayout = ButtonLayout.Positions;
+        if (!Enum.IsDefined(RequestedOutput)) RequestedOutput = GameOutputMode.Xbox;
         Deadzone = double.IsFinite(Deadzone) ? Math.Clamp(Deadzone, 0, .3) : .06;
         RumbleStrength = double.IsFinite(RumbleStrength) ? Math.Clamp(RumbleStrength, 0, 1) : .65;
         ViiperPort = Math.Clamp(ViiperPort, 1024, 65535);
@@ -107,7 +134,11 @@ public sealed class AppSettings
         // Only the preference survives migration. Connection attempts own the effective mode.
         bool legacyEnhanced = root.TryGetProperty("OutputMode", out var mode) && mode.ValueKind == JsonValueKind.Number &&
             mode.TryGetInt32(out int output) && output == (int)GameOutputMode.DualSenseExperimental;
-        settings.PreferNativeHaptics |= legacyEnhanced;
+        if (!root.TryGetProperty(nameof(RequestedOutput), out _) &&
+            (legacyEnhanced || root.TryGetProperty("PreferNativeHaptics", out var preferred) && preferred.ValueKind == JsonValueKind.True))
+            settings.RequestedOutput = GameOutputMode.DualSenseExperimental;
+        if (!root.TryGetProperty(nameof(PlayStationLayout), out _) && root.TryGetProperty(nameof(Layout), out _))
+            settings.PlayStationLayout = settings.Layout;
         // Existing enhanced-mode users configured an external backend in 0.7.0.
         if (!root.TryGetProperty(nameof(ManageHapticBackend), out _) && legacyEnhanced)
             settings.ManageHapticBackend = false;
@@ -123,9 +154,9 @@ public sealed class AppSettings
         lock (stateGate) return (LastControllerAddress, addressRevision);
     }
 
-    internal (ButtonLayout Layout, double Deadzone, RearButtonMapping Rear) GetInputSettings()
+    internal (ButtonLayout Layout, double Deadzone, RearButtonMapping Rear) GetInputSettings(GameOutputMode? mode = null)
     {
-        lock (stateGate) return (Layout, Deadzone, RearButtons);
+        lock (stateGate) return (LayoutFor(mode ?? RequestedOutput), Deadzone, RearButtons);
     }
 
     internal void RememberConnection(string mac, long revision)

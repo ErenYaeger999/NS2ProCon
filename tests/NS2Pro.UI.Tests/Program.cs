@@ -56,6 +56,10 @@ internal static partial class Program
                         }
                         var overviewOptions = Options("overview"); var mappingOptions = Options("mapping");
                         var layoutSettings = (NS2Pro.App.Services.AppSettings)window.GetType().GetField("settings", Private)!.GetValue(window)!;
+                        // The isolated preview file may retain a different persona after an interrupted test.
+                        layoutSettings.RequestedOutput = NS2Pro.App.Services.GameOutputMode.Xbox;
+                        layoutSettings.SwitchMotionEnabled = layoutSettings.DualSenseMotionEnabled = true;
+                        window.GetType().GetMethod("UpdateMappingSummary", Private)!.Invoke(window, null);
                         var initialLayout = layoutSettings.Layout;
                         foreach (var selectedLayout in new[] { NS2Pro.Core.ButtonLayout.Positions, NS2Pro.Core.ButtonLayout.Labels }) {
                             overviewOptions[selectedLayout].IsChecked = true;
@@ -83,14 +87,15 @@ internal static partial class Program
                         mappingRow.Width = double.NaN; window.Content.UpdateLayout(); await Task.Delay(100); window.Content.UpdateLayout();
                         if (Microsoft.UI.Xaml.Controls.Grid.GetRow(optionBorder) != 0) throw new Exception("Wide layout did not return to one row");
                         Passed.Add("Narrow layout wraps without clipping and returns to one row when widened");
-                        layoutSettings.PreferNativeHaptics = false;
+                        layoutSettings.RequestedOutput = NS2Pro.App.Services.GameOutputMode.Xbox;
                         window.GetType().GetField("lastEnhancementStatus", Private)!.SetValue(window, null);
                         window.GetType().GetMethod("UpdateEnhancementUi", Private)!.Invoke(window, null);
-                        var modes = (Microsoft.UI.Xaml.Controls.ComboBox)window.GetType().GetField("gameMode", Private)!.GetValue(window)!;
+                        var modes = (Microsoft.UI.Xaml.Controls.Grid)window.GetType().GetField("gameMode", Private)!.GetValue(window)!;
                         var panel = (Microsoft.UI.Xaml.Controls.StackPanel)window.GetType().GetField("enhancementPanel", Private)!.GetValue(window)!;
-                        if (modes.Items.Count != 2 || panel.Visibility != Visibility.Collapsed) throw new Exception("Default game mode must stay compact");
+                        var choices = modes.Children.Cast<Microsoft.UI.Xaml.Controls.Border>().Select(x => (Microsoft.UI.Xaml.Controls.RadioButton)x.Child).ToArray();
+                        if (choices.Length != 3 || panel.Visibility != Visibility.Collapsed) throw new Exception("Default game mode must stay compact");
                         Passed.Add("Default game mode stays compact with enhanced details hidden");
-                        layoutSettings.PreferNativeHaptics = true;
+                        layoutSettings.RequestedOutput = NS2Pro.App.Services.GameOutputMode.DualSenseExperimental;
                         var manager = window.GetType().GetField("enhancement", Private)!.GetValue(window)!;
                         var setState = manager.GetType().GetMethod("Set", Private)!;
                         var refresh = window.GetType().GetMethod("UpdateEnhancementUi", Private)!;
@@ -152,9 +157,9 @@ internal static partial class Program
                         var motionProgress = (Microsoft.UI.Xaml.Controls.ProgressBar)window.GetType().GetField("motionProgress", Private)!.GetValue(window)!;
                         var motionFirstUse = (Microsoft.UI.Xaml.Controls.Border)window.GetType().GetField("motionFirstUse", Private)!.GetValue(window)!;
                         var motionNextStep = (Microsoft.UI.Xaml.Controls.TextBlock)window.GetType().GetField("motionNextStep", Private)!.GetValue(window)!;
-                        bool savedPreference = previewSettings.PreferNativeHaptics;
-                        previewSettings.PreferNativeHaptics = false;
-                        layoutSettings.PreferNativeHaptics = false;
+                        var savedPreference = previewSettings.RequestedOutput;
+                        previewSettings.RequestedOutput = NS2Pro.App.Services.GameOutputMode.Xbox;
+                        layoutSettings.RequestedOutput = NS2Pro.App.Services.GameOutputMode.Xbox;
                         motionRefresh.Invoke(window, null);
                         if (motionCard.Visibility != Visibility.Collapsed || motionButton.IsEnabled || !motionCopy.Text.Contains("DualSense"))
                             throw new Exception("Xbox exposes inactive motion settings or an enabled calibration action");
@@ -168,7 +173,7 @@ internal static partial class Program
                         previewController.GetType().GetField("motion", Private)!.SetValue(previewController, motionSession);
                         previewController.GetType().GetField("info", Private)!.SetValue(previewController,
                             new NS2Pro.App.Services.ConnectionInfo(NS2Pro.App.Services.ConnectionPhase.Connected, "体感界面隔离检查") { Output = NS2Pro.App.Services.GameOutputMode.DualSenseExperimental });
-                        layoutSettings.PreferNativeHaptics = true;
+                        layoutSettings.RequestedOutput = NS2Pro.App.Services.GameOutputMode.DualSenseExperimental;
                         window.GetType().GetMethod("OpenMotionTest", Private)!.Invoke(window, null);
                         motionRefresh.Invoke(window, null); window.Content.UpdateLayout();
                         if (!motionButton.IsEnabled || motionCard.Visibility != Visibility.Visible || !motionCopy.Text.Contains("六轴已就绪"))
@@ -210,8 +215,8 @@ internal static partial class Program
                         previewController.GetType().GetField("motion", Private)!.SetValue(previewController, null);
                         previewController.GetType().GetField("info", Private)!.SetValue(previewController,
                             new NS2Pro.App.Services.ConnectionInfo(NS2Pro.App.Services.ConnectionPhase.Idle, ""));
-                        previewSettings.PreferNativeHaptics = savedPreference;
-                        layoutSettings.PreferNativeHaptics = true;
+                        previewSettings.RequestedOutput = savedPreference;
+                        layoutSettings.RequestedOutput = NS2Pro.App.Services.GameOutputMode.DualSenseExperimental;
                         window.GetType().GetMethod("SelectPage", Private)!.Invoke(window, ["overview"]);
                         string diagnostics = await NS2Pro.App.Services.DiagnosticService.CollectAsync(previewSettings, previewController,
                             (NS2Pro.App.Services.EnhancementService)manager, ["设备 AA:BB:CC:DD:EE:FF · " + Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)]);
@@ -221,16 +226,16 @@ internal static partial class Program
                             throw new Exception("Diagnostics omit timing or expose the user directory / full controller address");
                         File.WriteAllText(Path.Combine(AppContext.BaseDirectory, "diagnostics-check.txt"), diagnostics);
                         Passed.Add("Real Windows diagnostics collect system / mode / timing data and redact private paths and controller addresses");
-                        setState.Invoke(manager, [NS2Pro.App.Services.EnhancementPhase.NotInstalled, "首次使用需安装增强组件和官方驱动。", 0d, ""]);
+                        setState.Invoke(manager, [NS2Pro.App.Services.EnhancementPhase.NotInstalled, "还需安装 VIIPER 和 USBIP 驱动。", 0d, ""]);
                         refresh.Invoke(window, null);
-                        modes.SelectedIndex = 1;
+                        choices[1].IsChecked = true;
                         window.GetType().GetMethod("SelectPage", Private)!.Invoke(window, ["settings"]);
                         window.Content.UpdateLayout();
                         var advanced = panel.Children.OfType<Microsoft.UI.Xaml.Controls.Expander>().Last();
                         advanced.IsExpanded = true; window.Content.UpdateLayout();
                         var usage = ((Microsoft.UI.Xaml.Controls.StackPanel)advanced.Content).Children.OfType<Microsoft.UI.Xaml.Controls.Border>().Single();
                         var copy = string.Join("\n", Descendants(usage).OfType<Microsoft.UI.Xaml.Controls.TextBlock>().Select(x => x.Text));
-                        if (panel.Visibility != Visibility.Visible || !copy.Contains("Xbox／ABXY") || !copy.Contains("暂无法统一替换") || copy.Contains("声音") || copy.Contains("麦克风"))
+                        if (panel.Visibility != Visibility.Visible || !copy.Contains("PS 图标") || !copy.Contains("ABXY") || copy.Contains("声音") || copy.Contains("麦克风"))
                             throw new Exception("Enhanced mode must retain PS-icon guidance without obsolete audio reminders");
                         if (Descendants(usage).OfType<Microsoft.UI.Xaml.Controls.HyperlinkButton>().Any())
                             throw new Exception("Enhanced guidance retains an obsolete sound settings link");
@@ -245,16 +250,50 @@ internal static partial class Program
                         var overviewLive = PageLive("overview");
                         var overviewNotice = (Microsoft.UI.Xaml.Controls.Border)overviewLive.GetType().GetField("enhancedUsageNotice")!.GetValue(overviewLive)!;
                         var refreshOverview = window.GetType().GetMethod("UpdateOverviewModeHint", Private)!;
-                        previewSettings.PreferNativeHaptics = true;
+                        previewSettings.RequestedOutput = NS2Pro.App.Services.GameOutputMode.DualSenseExperimental;
+                        refreshOverview.Invoke(window, null);
+                        if (overviewNotice.Visibility != Visibility.Collapsed)
+                            throw new Exception("PS icon guidance obscures component repair");
+                        setState.Invoke(manager, [NS2Pro.App.Services.EnhancementPhase.Ready, "VIIPER 已就绪", 0d, ""]);
                         refreshOverview.Invoke(window, null); window.Content.UpdateLayout(); await Task.Delay(100);
                         var overviewCopy = string.Join("\n", Descendants(overviewNotice).OfType<Microsoft.UI.Xaml.Controls.TextBlock>().Select(x => x.Text));
-                        if (overviewNotice.Visibility != Visibility.Visible || !overviewCopy.Contains("PS 图标") || !overviewCopy.Contains("启用实验增强后") || overviewCopy.Contains("声音") || overviewCopy.Contains("麦克风"))
+                        if (overviewNotice.Visibility != Visibility.Visible || !overviewCopy.Contains("PS 图标") || !overviewCopy.Contains("PlayStation DualSense") || overviewCopy.Contains("声音") || overviewCopy.Contains("麦克风"))
                             throw new Exception("Active enhanced output lacks its overview reminder");
                         if (Environment.GetCommandLineArgs().Contains("--capture-enhancement")) await Capture((FrameworkElement)window.Content, "enhancement-overview.png");
                         var audioEntry = Field<Microsoft.UI.Xaml.Controls.HyperlinkButton>(overviewLive, "audioRefreshEntry");
                         var motionEntry = Field<Microsoft.UI.Xaml.Controls.HyperlinkButton>(overviewLive, "motionEntry");
                         var shortcuts = Field<Microsoft.UI.Xaml.Controls.StackPanel>(overviewLive, "enhancedActions");
                         if (audioEntry.Visibility != Visibility.Collapsed) throw new Exception("Audio switching is offered before connecting");
+                        var changeMode = window.GetType().GetMethod("SelectGameModeAsync", Private)!;
+                        choices[2].IsChecked = true;
+                        await Task.Delay(50);
+                        if (previewSettings.RequestedOutput != NS2Pro.App.Services.GameOutputMode.Switch2Pro)
+                            throw new Exception("Selecting Nintendo did not update the requested device");
+                        window.Content.UpdateLayout();
+                        if (choices[2].IsChecked != true || !Equals(choices[2].Tag, NS2Pro.App.Services.GameOutputMode.Switch2Pro) ||
+                            overviewNotice.Visibility != Visibility.Collapsed || optionBorder.Visibility != Visibility.Collapsed ||
+                            motionEntry.Visibility != Visibility.Visible || audioEntry.Visibility != Visibility.Collapsed)
+                            throw new Exception("Nintendo overview leaked layout choices, PlayStation notice or audio tools");
+                        advanced.IsExpanded = false;
+                        foreach (string page in new[] { "settings", "mapping", "overview" }) {
+                            window.GetType().GetMethod("SelectPage", Private)!.Invoke(window, [page]);
+                            window.Content.UpdateLayout();
+                            await Task.Delay(360);
+                            if (Environment.GetCommandLineArgs().Contains("--capture-layout"))
+                                await Capture((FrameworkElement)window.Content, $"nintendo-{page}.png");
+                        }
+                        var sensorToggle = Field<Microsoft.UI.Xaml.Controls.ToggleSwitch>(window, "motionToggle");
+                        sensorToggle.IsOn = false;
+                        if (previewSettings.SwitchMotionEnabled || !previewSettings.DualSenseMotionEnabled)
+                            throw new Exception("Nintendo sensor switch affected the PlayStation profile");
+                        await (Task)changeMode.Invoke(window, [NS2Pro.App.Services.GameOutputMode.DualSenseExperimental])!;
+                        if (!sensorToggle.IsOn || previewSettings.SwitchMotionEnabled || !previewSettings.DualSenseMotionEnabled)
+                            throw new Exception("Switching back did not restore the PlayStation sensor switch");
+                        previewSettings.SwitchMotionEnabled = true;
+                        Passed.Add("Nintendo and PlayStation sensor toggles are synchronized independently");
+                        if (optionBorder.Visibility != Visibility.Visible || !Equals(overviewOptions[NS2Pro.Core.ButtonLayout.Positions].Content, "PlayStation"))
+                            throw new Exception("Cached overview does not recover PlayStation layout after Nintendo");
+                        Passed.Add("Switch 2 Pro has fixed layout, motion and no PlayStation/audio actions. Returning restores PS layout.");
                         bool savedMotion = previewSettings.DualSenseMotionEnabled;
                         previewSettings.DualSenseMotionEnabled = true;
                         var enhancedInfo = new NS2Pro.App.Services.ConnectionInfo(NS2Pro.App.Services.ConnectionPhase.Connected, "已连接") {
@@ -290,27 +329,27 @@ internal static partial class Program
                         infoField.SetValue(previewController, idleInfo);
                         window.GetType().GetMethod("UpdateStatus", Private)!.Invoke(window, [idleInfo]);
                         Passed.Add("Audio switching follows the connected output, survives disabled motion and shares a responsive action row");
-                        previewSettings.PreferNativeHaptics = false;
+                        previewSettings.RequestedOutput = NS2Pro.App.Services.GameOutputMode.Xbox;
                         refreshOverview.Invoke(window, null);
-                        layoutSettings.PreferNativeHaptics = false;
+                        layoutSettings.RequestedOutput = NS2Pro.App.Services.GameOutputMode.Xbox;
                         window.GetType().GetField("lastEnhancementStatus", Private)!.SetValue(window, null); refresh.Invoke(window, null);
                         if (overviewNotice.Visibility != Visibility.Collapsed || panel.Visibility != Visibility.Collapsed)
                             throw new Exception("Common output retains irrelevant enhanced-mode warnings");
                         Passed.Add("Compact guidance follows the actual output mode, common mode hides it, and narrow text wraps without clipping");
-                        previewSettings.PreferNativeHaptics = true;
+                        previewSettings.RequestedOutput = NS2Pro.App.Services.GameOutputMode.DualSenseExperimental;
                         previewController.GetType().GetField("info", Private)!.SetValue(previewController,
                             new NS2Pro.App.Services.ConnectionInfo(NS2Pro.App.Services.ConnectionPhase.Searching, "本次使用通用兼容") { Output = NS2Pro.App.Services.GameOutputMode.Xbox });
                         refreshOverview.Invoke(window, null);
-                        if (overviewNotice.Visibility != Visibility.Collapsed || !previewSettings.PreferNativeHaptics)
+                        if (overviewNotice.Visibility != Visibility.Collapsed || previewSettings.RequestedOutput != NS2Pro.App.Services.GameOutputMode.DualSenseExperimental)
                             throw new Exception("Fallback either shows the wrong actual output or overwrites preference");
                         previewController.GetType().GetField("info", Private)!.SetValue(previewController, new NS2Pro.App.Services.ConnectionInfo(NS2Pro.App.Services.ConnectionPhase.Idle, ""));
                         var guide = window.GetType().GetField("connectionGuide", Private)!.GetValue(window)!;
                         guide.GetType().GetMethod("Update")!.Invoke(guide, null);
                         if (!((Microsoft.UI.Xaml.Controls.TextBlock)guide.GetType().GetField("outputHelp", Private)!.GetValue(guide)!).Text.Contains("DualSense"))
                             throw new Exception("Guide still labels enhanced output as Xbox");
-                        previewSettings.PreferNativeHaptics = false;
+                        previewSettings.RequestedOutput = NS2Pro.App.Services.GameOutputMode.Xbox;
                         Passed.Add("Fallback displays the effective output while keeping preference; the guide describes the selected DualSense mode accurately");
-                        layoutSettings.PreferNativeHaptics = true;
+                        layoutSettings.RequestedOutput = NS2Pro.App.Services.GameOutputMode.DualSenseExperimental;
                         window.GetType().GetField("lastEnhancementStatus", Private)!.SetValue(window, null); refresh.Invoke(window, null);
                         previewSettings.ManageHapticBackend = true;
                         foreach (var phase in Enum.GetValues<NS2Pro.App.Services.EnhancementPhase>()) {
@@ -327,7 +366,7 @@ internal static partial class Program
                         var statusField = manager.GetType().GetField("status", Private)!;
                         statusField.SetValue(manager, NS2Pro.App.Services.EnhancementStatus.PrerequisiteIssue(NS2Pro.App.Services.EnhancementComponents.DriverVersion, true, false));
                         refresh.Invoke(window, null);
-                        if (!Equals(primary.Content, "安装触觉组件 · 约 4 MB") || installHelp.Visibility != Visibility.Visible || !installHelp.Text.Contains("无需重启"))
+                        if (!Equals(primary.Content, "安装 VIIPER 后端 · 约 4 MB") || installHelp.Visibility != Visibility.Visible || !installHelp.Text.Contains("无需重启"))
                             throw new Exception("Backend-only installation unnecessarily asks for driver setup or reboot");
                         statusField.SetValue(manager, NS2Pro.App.Services.EnhancementStatus.PrerequisiteIssue(NS2Pro.App.Services.EnhancementComponents.DriverVersion, false, false, "CLI failure"));
                         refresh.Invoke(window, null);
@@ -340,7 +379,7 @@ internal static partial class Program
                         var automaticToggle = (Microsoft.UI.Xaml.Controls.ToggleSwitch)window.GetType().GetField("automaticBackend", Private)!.GetValue(window)!;
                         if (!previewSettings.ManageHapticBackend || !automaticToggle.IsOn || ((NS2Pro.App.Services.EnhancementService)manager).Status.Phase != NS2Pro.App.Services.EnhancementPhase.Unchecked || installHelp.Visibility != Visibility.Collapsed)
                             throw new Exception("Switch-to-managed action retains external state or implies installation");
-                        if (!Equals(automaticToggle.Header, "自动管理增强后端（推荐）") || !Equals(automaticToggle.OnContent, "由本应用启动和管理"))
+                        if (!Equals(automaticToggle.Header, "自动管理 VIIPER（推荐）") || !Equals(automaticToggle.OnContent, "由本应用启动和管理"))
                             throw new Exception("Automatic management toggle does not describe the enabled state");
                         var manualPort = (Microsoft.UI.Xaml.Controls.NumberBox)window.GetType().GetField("backendPort", Private)!.GetValue(window)!;
                         automaticToggle.IsOn = false; await Task.Delay(50);
@@ -361,18 +400,18 @@ internal static partial class Program
                         previewController.GetType().GetField("info", Private)!.SetValue(previewController, new NS2Pro.App.Services.ConnectionInfo(NS2Pro.App.Services.ConnectionPhase.Idle, ""));
                         window.GetType().GetField("lastEnhancementStatus", Private)!.SetValue(window, null); refresh.Invoke(window, null);
                         Passed.Add("Automatic toggle on/off agrees with ownership, saved settings and manual port; busy/connecting changes revert consistently");
-                        previewSettings.PreferNativeHaptics = true;
+                        previewSettings.RequestedOutput = NS2Pro.App.Services.GameOutputMode.DualSenseExperimental;
                         setState.Invoke(manager, [NS2Pro.App.Services.EnhancementPhase.Ready, "已就绪", 0d, ""]);
                         await ((Task)window.GetType().GetMethod("ChangeBackendSettingsAsync", Private)!.Invoke(window, [false, 4567, false])!).WaitAsync(TimeSpan.FromSeconds(5));
-                        if (!previewSettings.PreferNativeHaptics || ((NS2Pro.App.Services.EnhancementService)manager).Status.Ready || !Equals(primary.Content, "检测已有后端"))
+                        if (previewSettings.RequestedOutput != NS2Pro.App.Services.GameOutputMode.DualSenseExperimental || ((NS2Pro.App.Services.EnhancementService)manager).Status.Ready || !Equals(primary.Content, "检测已有后端"))
                             throw new Exception("Changing backend ownership/port retains stale readiness");
                         await ((Task)window.GetType().GetMethod("ChangeBackendSettingsAsync", Private)!.Invoke(window, [true, 3242, false])!).WaitAsync(TimeSpan.FromSeconds(5));
                         Passed.Add("Managed action, backend-only install, driver failure details and changed-port readiness follow distinct paths");
-                        setState.Invoke(manager, [NS2Pro.App.Services.EnhancementPhase.NotInstalled, "首次使用需安装增强组件和官方驱动。", 0d, ""]);
+                        setState.Invoke(manager, [NS2Pro.App.Services.EnhancementPhase.NotInstalled, "还需安装 VIIPER 和 USBIP 驱动。", 0d, ""]);
                         refresh.Invoke(window, null);
                         if (Environment.GetCommandLineArgs().Contains("--inspect-enhancement")) {
-                            modes.SelectedIndex = 1;
-                            window.GetType().GetMethod("OpenEnhancementSettings", Private)!.Invoke(window, null);
+                            choices[1].IsChecked = true;
+                            window.GetType().GetMethod("OpenOutputSettings", Private)!.Invoke(window, null);
                             await Task.Delay(TimeSpan.FromSeconds(90));
                         }
                         var service = window.GetType().GetField("controller", Private)!.GetValue(window)!;
@@ -392,11 +431,14 @@ internal static partial class Program
                         if (paragraph.Inlines.Count != 1 || paragraph.Inlines[0] is not Microsoft.UI.Xaml.Documents.Run) throw new Exception("Stale inline hint after state changed");
                         Passed.Add("SYNC shares the surrounding text baseline, with a joined hint; ordinary status has no stale hint");
                         await CheckConnectionWorkflowAsync(window, previewController, previewSettings, (NS2Pro.App.Controls.ConnectionGuideView)guide);
+                        await CaptureOverviewAsync(window, previewController, previewSettings);
                         var showUpdate = window.GetType().GetMethod("ShowUpdateResult", Private)!;
-                        showUpdate.Invoke(window, [new NS2Pro.App.Services.UpdateCheckResult(NS2Pro.App.Services.UpdateCheckState.Available, "1.1.0")]);
+                        var installedVersion = typeof(NS2Pro.App.MainWindow).Assembly.GetName().Version!;
+                        var nextVersion = new Version(installedVersion.Major, installedVersion.Minor + 1, 0).ToString();
+                        showUpdate.Invoke(window, [new NS2Pro.App.Services.UpdateCheckResult(NS2Pro.App.Services.UpdateCheckState.Available, nextVersion)]);
                         window.Content.UpdateLayout();
                         var notice = (Microsoft.UI.Xaml.Controls.InfoBar)window.GetType().GetField("updateNotice", Private)!.GetValue(window)!;
-                        if (!notice.IsOpen || notice.Visibility != Visibility.Visible || notice.Title != "发现新版本 v1.1.0") throw new Exception("Update banner did not open");
+                        if (!notice.IsOpen || notice.Visibility != Visibility.Visible || notice.Title != $"发现新版本 v{nextVersion}") throw new Exception("Update banner did not open");
                         var link = (Microsoft.UI.Xaml.Controls.HyperlinkButton)notice.ActionButton;
                         if (link.NavigateUri.AbsoluteUri != NS2Pro.App.Services.UpdateService.ReleasesUrl) throw new Exception("Unexpected update destination");
                         Passed.Add("New-version notice opens with the fixed Release download link");
@@ -404,8 +446,8 @@ internal static partial class Program
                         await CheckWindowsAsync(window, previewController, previewSettings, (NS2Pro.App.Controls.ConnectionGuideView)guide);
                         notice.IsOpen = false;
                         if (notice.Visibility != Visibility.Collapsed) throw new Exception("Dismissed update notice reserves layout space");
-                        showUpdate.Invoke(window, [new NS2Pro.App.Services.UpdateCheckResult(NS2Pro.App.Services.UpdateCheckState.Available, "1.1.0")]);
-                        showUpdate.Invoke(window, [new NS2Pro.App.Services.UpdateCheckResult(NS2Pro.App.Services.UpdateCheckState.Current, "1.0.0")]);
+                        showUpdate.Invoke(window, [new NS2Pro.App.Services.UpdateCheckResult(NS2Pro.App.Services.UpdateCheckState.Available, nextVersion)]);
+                        showUpdate.Invoke(window, [new NS2Pro.App.Services.UpdateCheckResult(NS2Pro.App.Services.UpdateCheckState.Current, installedVersion.ToString(3))]);
                         if (notice.IsOpen || notice.Visibility != Visibility.Collapsed) throw new Exception("Withdrawn update leaves a stale banner");
                         Passed.Add("Update notice dismisses and clears if the current version needs no update");
                         var modules = Process.GetCurrentProcess().Modules.Cast<ProcessModule>().ToArray();

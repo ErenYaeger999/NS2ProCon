@@ -7,12 +7,37 @@ using System.Text.Json;
 namespace NS2Pro.App.Services;
 
 public sealed record EnvironmentItem(string Name, bool Ready, string Detail, ConnectionRemedy Remedy = ConnectionRemedy.None);
-public sealed record EnvironmentReport(EnvironmentItem System, EnvironmentItem Bluetooth, EnvironmentItem Driver)
+public sealed record EnvironmentReport(EnvironmentItem System, EnvironmentItem Bluetooth, EnvironmentItem? Driver)
 {
-    public bool CanConnect(GameOutputMode requested, EnhancementStatus enhanced) =>
-        System.Ready && Bluetooth.Ready && (Driver.Ready || requested == GameOutputMode.DualSenseExperimental &&
-            (enhanced.Ready || enhanced.Phase == EnhancementPhase.Unchecked));
-    public IEnumerable<EnvironmentItem> Items => [System, Bluetooth, Driver];
+    internal bool CanConnect(ConnectionPresentation state) => System.Ready && Bluetooth.Ready &&
+        (state.CanTryBackend && !state.NeedsBackendHelp || state.NeedsXboxDriver && Driver?.Ready == true);
+
+    internal IEnumerable<EnvironmentItem> ItemsFor(ConnectionPresentation state)
+    {
+        yield return System;
+        yield return Bluetooth;
+        if (state.NeedsXboxDriver && Driver is not null) yield return Driver;
+        if (state.Requested != GameOutputMode.Xbox)
+            yield return new(state.Requested.Name(), state.Enhancement.Ready && !state.NeedsRecheck, state.BackendSummary);
+    }
+
+    internal string Summary(ConnectionPresentation state)
+    {
+        if (!System.Ready) return System.Detail;
+        if (!Bluetooth.Ready) return Bluetooth.Detail;
+        if (state.Fallback) return ConnectionPresentation.FallbackMessage;
+        if (state.Info.Phase == ConnectionPhase.WaitingForInput) return "输入已暂停，正在等待手柄恢复";
+        if (state.Connected) return "✓  手柄已连接 · " + state.OutputLabel;
+        if (state.UsesBackend) {
+            if (state.Enhancement.Busy) return state.Enhancement.Message;
+            if (state.Enhancement.Ready && !state.NeedsBackendHelp) return "✓  蓝牙和 VIIPER 已就绪，连接时验证手柄";
+            if (state.CanTryBackend && !state.NeedsBackendHelp) return "蓝牙已就绪，连接时将检查 " + state.OutputLabel;
+            if (state.PlayStation && state.NeedsXboxDriver)
+                return Driver?.Ready == true ? "DualSense 未就绪，重试失败时将使用 Xbox 360" : "DualSense 未就绪，也缺少可用的 Xbox 驱动";
+            return state.BackendSummary;
+        }
+        return Driver?.Ready == true ? "✓  Windows、蓝牙和 Xbox 驱动均已就绪" : Driver?.Detail ?? "正在检查 Xbox 驱动…";
+    }
 }
 
 public static class PrerequisiteService
@@ -22,12 +47,15 @@ public static class PrerequisiteService
     private static string RestartFile => Path.Combine(AppSettings.DataDirectory, "vigem-restart.json");
     public static bool RestartRequired => RebootRequirement.IsPending(RestartFile);
 
-    public static async Task<EnvironmentReport> CheckAsync(CancellationToken token = default)
+    public static async Task<EnvironmentReport> CheckAsync(GameOutputMode mode, CancellationToken token = default)
     {
         var version = Environment.OSVersion.Version;
         var issue = SystemRequirements.GetIssue(version, RuntimeInformation.OSArchitecture);
         var system = new EnvironmentItem("Windows", issue is null, issue ?? $"Windows {(version.Build >= 22000 ? "11" : "10")} · x64 · {version.Build}");
         var bluetoothTask = CheckBluetoothAsync(token);
+        // A native Nintendo session cannot fall back to XInput. Do not load
+        // ViGEmClient, check its restart marker or require its driver here.
+        if (mode == GameOutputMode.Switch2Pro) return new(system, await bluetoothTask, null);
         var driverTask = CheckCommonDriverAsync(token);
         await Task.WhenAll(bluetoothTask, driverTask);
         return new(system, await bluetoothTask, await driverTask);
@@ -35,16 +63,16 @@ public static class PrerequisiteService
 
     public static async Task<EnvironmentItem> CheckCommonDriverAsync(CancellationToken token = default)
     {
-        if (Installing) return new("游戏手柄驱动", false, "官方驱动正在安装，请等待完成。");
-        if (RestartRequired) return new("游戏手柄驱动", false, "驱动安装已完成，请重启电脑后连接，无需重复安装。", ConnectionRemedy.Restart);
+        if (Installing) return new("Xbox 驱动", false, "官方驱动正在安装，请等待完成。");
+        if (RestartRequired) return new("Xbox 驱动", false, "驱动安装已完成，请重启电脑后连接，无需重复安装。", ConnectionRemedy.Restart);
         string warning = RebootRequirement.LastWarning(RestartFile) is { } note ? note + " " : "";
         try {
             await AsyncDeadline.WaitAsync(Task.Run(() => { VirtualGamepad.EnsureDriverAvailable(); return true; }), TimeSpan.FromSeconds(8), token);
-            return new("游戏手柄驱动", true, warning + "ViGEmBus 已就绪");
+            return new("Xbox 驱动", true, warning + "ViGEmBus 已就绪");
         } catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
-        catch (MissingDriverException error) { return new("游戏手柄驱动", false, warning + error.Message, ConnectionRemedy.Driver); }
-        catch (DllNotFoundException) { return new("游戏手柄驱动", false, "程序文件不完整，请重新运行完整安装包。", ConnectionRemedy.Diagnostics); }
-        catch (Exception error) { return new("游戏手柄驱动", false, warning + error.Message, ConnectionRemedy.Diagnostics); }
+        catch (MissingDriverException error) { return new("Xbox 驱动", false, warning + error.Message, ConnectionRemedy.Driver); }
+        catch (DllNotFoundException) { return new("Xbox 驱动", false, "程序文件不完整，请重新运行完整安装包。", ConnectionRemedy.Diagnostics); }
+        catch (Exception error) { return new("Xbox 驱动", false, warning + error.Message, ConnectionRemedy.Diagnostics); }
     }
     private static async Task<EnvironmentItem> CheckBluetoothAsync(CancellationToken token)
     {

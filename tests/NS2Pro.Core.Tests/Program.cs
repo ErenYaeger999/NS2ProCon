@@ -145,6 +145,7 @@ if (OperatingSystem.IsWindows()) passed += SingleInstanceChecks.Run();
 passed += LocalStateChecks.Run();
 passed += await HapticChecks.RunAsync();
 passed += await NativeHapticChecks.RunAsync();
+passed += await SwitchProChecks.RunAsync();
 passed += MotionChecks.Run();
 passed += await UpdateChecks.RunAsync();
 passed += await EnhancementChecks.RunAsync();

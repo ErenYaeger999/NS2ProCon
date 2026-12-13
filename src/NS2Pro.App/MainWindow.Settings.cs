@@ -17,11 +17,17 @@ namespace NS2Pro.App;
 public sealed partial class MainWindow
 {
     private FrameworkElement? diagnosticsCard;
+    private TextBlock? environmentResult;
+    private const string CheckPrompt = "检查 Windows、蓝牙和当前手柄类型使用的组件。";
+    private void ClearEnvironmentResult()
+    {
+        if (environmentResult is not null) environmentResult.Text = CheckPrompt;
+    }
     private void BuildSettingsPage()
     {
-        title.Text = "设置与诊断"; subtitle.Text = "保持简单，也保留需要时的排查工具。";
+        title.Text = "设置与诊断"; subtitle.Text = "选择游戏识别的手柄类型，调整体感和震动。";
         page.Children.Add(updateNotice!);
-        page.Children.Add(HapticBackendOptions());
+        page.Children.Add(OutputSettingsCard());
         page.Children.Add(MotionSettingsCard());
         page.Children.Add(RumbleSettingsCard());
         var behavior = new StackPanel { Spacing = 18, Children = { Text("运行方式", 17, true) } };
@@ -62,16 +68,25 @@ public sealed partial class MainWindow
         advanced.Children.Add(target); advanced.Children.Add(apply); advanced.Children.Add(addressStatus);
         page.Children.Add(new Expander { Header = "高级连接选项", HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch, Content = advanced });
         var diagnostics = new StackPanel { Spacing = 14, Children = { Text("连接诊断", 17, true) } };
-        var result = Text("可检查蓝牙 LE 和 ViGEmBus 驱动。", 12, false, AppPalette.Muted);
+        var result = environmentResult = Text(CheckPrompt, 12, false, AppPalette.Muted);
         var check = new Button { Content = "检查运行环境" };
         check.Click += async (_, _) => {
             check.IsEnabled = false;
+            var requested = settings.RequestedOutput;
+            result.Text = "正在检查 " + requested.Name() + " 的连接环境…";
             try {
-                var report = await PrerequisiteService.CheckAsync();
-                result.Text = string.Join("\n", report.Items.Select(item => (item.Ready ? "✓ " : "○ ") + item.Name + "：" + item.Detail));
-                result.Text += "\n增强输出 · " + enhancement.Status.Message;
+                var report = await PrerequisiteService.CheckAsync(requested);
+                if (requested != settings.RequestedOutput) return;
+                // Reuse known attachment errors. Diagnostics must never create a virtual audio endpoint.
+                if (UsesViiper && enhancement.Status.Phase == EnhancementPhase.Unchecked &&
+                    !controller.Info.IsActive && !ComponentsBusy && !AppSettings.IsPreview)
+                    await PrepareEnhancementAsync();
+                if (requested != settings.RequestedOutput) return;
+                var state = controller.Presentation;
+                result.Text = state.OutputSummary + "\n" +
+                    string.Join("\n", report.ItemsFor(state).Select(item => (item.Ready ? "✓ " : "○ ") + item.Name + " · " + item.Detail));
                 AppLog.Write("info", result.Text);
-            } catch (Exception error) { result.Text = error.Message; AppLog.Write("error", error.Message); }
+            } catch (Exception error) { if (requested == settings.RequestedOutput) result.Text = error.Message; AppLog.Write("error", error.Message); }
             finally { check.IsEnabled = true; }
         };
         var logs = new Button { Content = "打开日志文件夹" };
@@ -107,7 +122,7 @@ public sealed partial class MainWindow
         diagnostics.Children.Add(tools);
         diagnostics.Children.Add(result); logBox.Text = string.Join(Environment.NewLine, logLines); diagnostics.Children.Add(logBox);
         diagnosticsCard = Card(diagnostics, 24); page.Children.Add(diagnosticsCard);
-        page.Children.Add(Text("支持按键、摇杆、电量、充电状态及通用游戏震动。增强模式可输出六轴体感，需游戏或 Steam 支持；耳机音频暂未支持。", 12, false, AppPalette.Muted));
+        page.Children.Add(Text("支持按键、摇杆、电量、充电状态及通用游戏震动。PlayStation 和 Nintendo 支持六轴输入，需游戏支持。暂不支持手柄耳机音频。", 12, false, AppPalette.Muted));
     }
 
     private void RefreshAddressEditor()

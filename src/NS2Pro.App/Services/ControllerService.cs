@@ -69,7 +69,7 @@ public sealed partial class ControllerService(AppSettings settings, EnhancementS
     public GameOutputMode ActiveOutputMode => activeOutputMode;
     internal ConnectionChecks? PreviewChecks { get; set; }
     internal ConnectionPresentation Presentation => new(info, settings.RequestedOutput, enhancement.Status, AudioWarning);
-    public string OutputName => activeOutputMode == GameOutputMode.DualSenseExperimental ? "DualSense · 实验性触觉" : "Xbox 360 / XInput";
+    public string OutputName => Presentation.Mode.Name();
     private long nativeHapticAt;
     public bool ReceivingNativeHaptics => Interlocked.Read(ref nativeHapticAt) is long at && at != 0 && Stopwatch.GetElapsedTime(at).TotalSeconds < 1;
     public ConnectionInfo Info => info;

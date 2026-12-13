@@ -10,6 +10,16 @@ internal sealed record ConnectionChecks(
 {
     internal async Task<GameOutputMode> SelectAsync(GameOutputMode requested, CancellationToken token)
     {
+        if (requested == GameOutputMode.Switch2Pro) {
+            // A fallback to XInput would silently discard the requested Nintendo identity.
+            token.ThrowIfCancellationRequested();
+            await Platform(token);
+            token.ThrowIfCancellationRequested();
+            bool ready = await Enhanced(token);
+            token.ThrowIfCancellationRequested();
+            if (!ready) throw new ConnectionFailure("Switch 2 Pro 输出未就绪，请在设置中检查 VIIPER 组件。", ConnectionRemedy.Enhancement);
+            return requested;
+        }
         var enhanced = await ConnectionPreparation.RunAsync(requested == GameOutputMode.DualSenseExperimental,
             Platform, Enhanced, ct => RequireCommonAsync(Common, ct), token);
         return enhanced ? GameOutputMode.DualSenseExperimental : GameOutputMode.Xbox;
@@ -60,12 +70,13 @@ internal sealed record GameOutputFactory(Func<IGameOutput> Common, Func<Cancella
     public async Task<GameOutputSession> CreateAsync(GameOutputMode mode, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        bool enhanced = mode == GameOutputMode.DualSenseExperimental;
+        bool enhanced = mode != GameOutputMode.Xbox;
         try {
             var session = enhanced ? await Enhanced(token) : new GameOutputSession(GameOutputMode.Xbox, Common());
-            if (token.IsCancellationRequested) {
+            if (token.IsCancellationRequested || session.Mode != mode) {
                 await session.DisposeAsync();
                 token.ThrowIfCancellationRequested();
+                throw new IOException("虚拟手柄类型与选择的设备不符，请检查 VIIPER 版本。");
             }
             return session;
         }

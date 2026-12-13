@@ -8,10 +8,15 @@ https://github.com/ErenYaeger999/NS2ProCon/releases/latest
 3. 连接成功后即可开始游戏，或到手柄测试页查看按键与双摇杆。
 4. 回到 NS2：先断开 PC，再按 HOME，无需重新配对。
 
-连接后指示灯持续闪烁属于正常现象。回到 NS2 时，先断开 PC 连接，再按 HOME。
+连接后指示灯持续闪烁属于正常现象。
 点叉默认断开并退出，最小化保持连接；可在设置中主动开启后台运行。
 
-功能、系统要求、空间占用与致谢见 README.md。
+切换手柄类型前先断开 PC 连接，在「连接指南」或「连接总览」点「选择手柄类型」。
+Xbox 360 适用于大多数 PC 游戏。PlayStation DualSense 提供实验性 PS 原生触觉。
+Nintendo Switch 2 Pro 保留原生键位。六轴和 HD 震动需要游戏或模拟器支持二代 Pro。
+两个实验选项共用 VIIPER 和 USBIP，按提示检测即可。连接后再打开游戏。
+
+使用与排查见 docs/usage.md，构建与致谢见 docs/development.md。
 Start-PC.cmd 和 tools 中的 Python 程序为开发诊断后备，需要自行准备 Python 依赖；
 它们不包含在安装版中，也不要与原生应用同时连接手柄。
 后备脚本默认发现处于 SYNC 的 Pro 手柄，可用 --address 指定蓝牙地址。

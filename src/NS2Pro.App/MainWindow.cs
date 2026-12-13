@@ -186,7 +186,7 @@ public sealed partial class MainWindow : Window
         public Grid? metrics, deviceLine;
         public HyperlinkButton? dismissTip;
         public bool tipDismissed;
-        public Button? openTest, sync, modeRepair, retry;
+        public Button? openTest, sync, xboxRecovery, retry;
         private TextBlock? _mappingExample;
         public TextBlock mappingExample => _mappingExample ??= Text("", 12, false, AppPalette.Muted);
         private TextBlock? _deadzonePreview;
@@ -234,9 +234,11 @@ public sealed partial class MainWindow : Window
         public TextBox logBox => log ??= new() { IsReadOnly = true, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 190, MaxHeight = 260, FontFamily = new("Cascadia Mono"), FontSize = 11 };
         public readonly Button connectButton = new() { Content = "连接手柄", HorizontalAlignment = HorizontalAlignment.Stretch, Height = 44 };
         public readonly Dictionary<ButtonLayout, RadioButton> layoutOptions = new();
-        public readonly Dictionary<ButtonLayout, Border> layoutCards = new();
+        public readonly Dictionary<ButtonLayout, (Border Surface, TextBlock Example, Border Output)> layoutCards = new();
+        public Action<GameOutputMode>? renderLayout;
+        public GameOutputMode? layoutMode;
         private TextBlock? _gameModeHelp;
-        public TextBlock gameModeHelp => _gameModeHelp ??= Text("支持原生触觉的游戏，可到设置中试用增强模式。", 12, false, AppPalette.Muted);
+        public TextBlock gameModeHelp => _gameModeHelp ??= Text("选择游戏识别的手柄类型。", 12, false, AppPalette.Muted);
         public Border? enhancedUsageNotice;
         public StackPanel? enhancedActions;
         public HyperlinkButton? motionEntry, audioRefreshEntry;
@@ -293,29 +295,35 @@ public sealed partial class MainWindow : Window
         DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => pageScroll.ChangeView(null, 0, null, true));
     }
 
+    private async Task OpenXboxRecoveryAsync()
+    {
+        if (exiting || !controller.Info.CanStart || !controller.Presentation.NeedsXboxDriver) return;
+        bool install = controller.Info.Remedy == ConnectionRemedy.Driver;
+        if (selectedPage == "setup") await connectionGuide!.RefreshEnvironmentAsync();
+        else SelectPage("setup");
+        if (install) await connectionGuide!.InstallDriverAsync();
+    }
+
     private async Task ToggleConnectionAsync()
     {
         try {
             var info = controller.Info;
             if (info.CanStop) { await controller.StopAsync(); return; }
             if (!info.CanStart) return;
+            if (controller.Presentation.RequiresSetup) { OpenOutputSettings(); return; }
             switch (info.Remedy) {
                 case ConnectionRemedy.Bluetooth:
                     SelectPage("setup");
                     await Windows.System.Launcher.LaunchUriAsync(new Uri("ms-settings:bluetooth")); break;
                 case ConnectionRemedy.Driver:
-                    SelectPage("setup");
-                    await connectionGuide!.InstallDriverAsync(); break;
                 case ConnectionRemedy.Restart:
-                    if (selectedPage == "setup") await connectionGuide!.RefreshEnvironmentAsync();
-                    else SelectPage("setup");
-                    break;
+                    await OpenXboxRecoveryAsync(); break;
                 case ConnectionRemedy.Diagnostics:
                     SelectPage("settings");
                     DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low,
                         () => diagnosticsCard?.StartBringIntoView());
                     break;
-                case ConnectionRemedy.Enhancement: OpenEnhancementSettings(); break;
+                case ConnectionRemedy.Enhancement: OpenOutputSettings(); break;
                 default: await BeginConnectionAsync(); break;
             }
         } catch (Exception error) { await ShowInfoAsync("连接操作未完成", error.Message); }
@@ -339,7 +347,7 @@ public sealed partial class MainWindow : Window
     {
         if (exiting) return;
         try {
-            if (connect && controller.Info.Remedy != ConnectionRemedy.None) {
+            if (connect && (controller.Info.Remedy != ConnectionRemedy.None || controller.Presentation.RequiresSetup)) {
                 NativeMethods.ShowExisting(WinRT.Interop.WindowNative.GetWindowHandle(this)); Activate();
                 await ToggleConnectionAsync();
             } else if (connect) await BeginConnectionAsync();
@@ -367,7 +375,7 @@ public sealed partial class MainWindow : Window
 
     private void UpdateStatus(ConnectionInfo info)
     {
-        tray?.Update(info);
+        tray?.Update(controller.Presentation);
         if (!info.HasLink && cachedPages.TryGetValue("test", out var test)) test.Live.ClearTrails();
         bool refreshing = timer.IsEnabled;
         UpdateRefreshRate();
@@ -387,9 +395,10 @@ public sealed partial class MainWindow : Window
         }
         if (selectedPage == "setup") { connectionGuide?.Update(); return; }
         if (selectedPage == "settings") { RefreshAddressEditor(); UpdateEnhancementUi(); UpdateMotionOptions(); return; }
+        if (live.layoutMode != state.Mode && live.renderLayout is not null) UpdateMappingSummary();
         live.mappingExample.Text = MappingExample();
         if (selectedPage == "mapping") { rearEditor?.Refresh(); return; }
-        connectButton.Content = info.ActionText;
+        connectButton.Content = state.PrimaryAction;
         connectButton.IsEnabled = info.CanStop || info.CanStart && !ComponentsBusy;
         if (selectedPage == "overview") UpdateOverview(state);
         else UpdateTestStatus(state);
@@ -411,9 +420,12 @@ public sealed partial class MainWindow : Window
 
     private void ChangeLayout(ButtonLayout layout)
     {
-        if (settings.Layout == layout) return;
-        settings.Layout = layout; SaveSettings(); UpdateMappingSummary();
-        AppLog.Write("info", "映射预设：" + (layout == ButtonLayout.Labels ? "按字母" : "按位置"));
+        var mode = CurrentOutputMode;
+        if (mode == GameOutputMode.Switch2Pro || settings.LayoutFor(mode) == layout) return;
+        if (mode == GameOutputMode.DualSenseExperimental) settings.PlayStationLayout = layout;
+        else settings.Layout = layout;
+        SaveSettings(); UpdateMappingSummary();
+        AppLog.Write("info", mode.Name() + " · " + mode.LayoutName(layout) + " 布局");
     }
     private void ScheduleSave() { saveTimer.Stop(); saveTimer.Start(); }
     private void SaveSettings()
@@ -461,7 +473,7 @@ public sealed partial class MainWindow : Window
     {
         if (exiting) return;
         if (enhancement.Status.Phase == EnhancementPhase.InstallingDriver || PrerequisiteService.Installing) {
-            if (PrerequisiteService.Installing) SelectPage("setup"); else OpenEnhancementSettings();
+            if (PrerequisiteService.Installing) SelectPage("setup"); else OpenOutputSettings();
             await ShowInfoAsync("驱动正在安装", "请等待官方安装器完成后再退出，以便确认安装结果。电脑不会自动重启。"); return;
         }
         if (saveTimer.IsEnabled) SaveSettings();

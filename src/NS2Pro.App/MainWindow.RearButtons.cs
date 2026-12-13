@@ -70,15 +70,16 @@ public sealed partial class MainWindow
             var state = owner.controller.Presentation;
             if (!state.Connected && capture is not null) { Cancel(); return; }
             var mapping = settings.RearButtons;
-            var key = (mapping, settings.Layout, state.Mode, state.Connected, recording);
+            var key = (mapping, settings.LayoutFor(state.Mode), state.Mode, state.Connected, recording);
             if (displayed == key) return;
             updating = true;
             try {
-                left.Refresh(mapping.GL, settings.Layout, state, recording);
-                right.Refresh(mapping.GR, settings.Layout, state, recording);
+                left.Refresh(mapping.GL, settings.LayoutFor(state.Mode), state, recording);
+                right.Refresh(mapping.GR, settings.LayoutFor(state.Mode), state, recording);
                 reset.IsEnabled = capture is null && mapping != default;
                 hint.Text = recording is not null ?
                     $"正在录入 {recording.Name}。先松开所有按键，再按下并松开一个游戏按键。录入期间暂停游戏输入，按 Esc 取消。" :
+                    state.Nintendo ? "未绑定时保留 GL、GR 原键。绑定后只输出所选按键，避免重复触发。" :
                     state.Connected ? "按下 GL 或 GR 查看高亮。背键跟随 ABXY 布局，两个背键可以绑定同一个键。" :
                     "可直接选择手柄按键，连接后也能按键录入。设置保存在这台电脑上。";
                 displayed = key;
@@ -180,15 +181,14 @@ public sealed partial class MainWindow
             Choice.SelectedItem = Choice.Items.Cast<ComboBoxItem>().First(item => Equals(item.Tag, target));
             preview.Foreground = Brush(target == RearButtonTarget.None && !listening ? AppPalette.Muted : AppPalette.AccentText);
             if (listening) preview.Text = "等待按键…";
-            else if (target == RearButtonTarget.None) preview.Text = "仅检测";
+            else if (target == RearButtonTarget.None) preview.Text = state.Nintendo ? "原键 " + Name : "仅检测";
             else if (target is RearButtonTarget.Up or RearButtonTarget.Down or RearButtonTarget.Left or RearButtonTarget.Right)
                 preview.Text = "游戏方向 " + XboxLabels(ControllerProtocol.PreviewButton(target, layout));
             else {
                 var report = ControllerProtocol.PreviewButton(target, layout);
                 var source = target switch { RearButtonTarget.Plus => "+", RearButtonTarget.Minus => "−", _ => target.ToString() };
-                string logical = XboxLabels(report);
-                preview.Text = (source == logical ? "游戏 " : source + "  →  ") + logical +
-                    (state.Enhanced ? "  →  " + XboxLabels(report, true) : "");
+                string result = state.Nintendo ? source : XboxLabels(report, state.PlayStation);
+                preview.Text = source == result ? "游戏 " + result : source + "  →  " + result;
             }
             AutomationProperties.SetHelpText(Choice, preview.Text);
         }

@@ -1,8 +1,16 @@
-# 震动与实验性触觉增强
+# 游戏震动与兼容性
 
-0.8.0 默认包含通用游戏震动，可选原生触觉增强支持按需安装和自动管理，详见[增强组件安装说明](enhancement-setup.md)。下方手动后端步骤保留给已有兼容环境的高级用户。
+Xbox 360 使用 XInput 震动。Nintendo Switch 2 Pro 和 PlayStation DualSense 共用[可选输出组件](enhancement-setup.md)，各自接收对应手柄的反馈。
 
-## 通用游戏震动
+## Nintendo Switch 2 Pro（实验）
+
+识别二代 Pro 的游戏或模拟器可以通过虚拟手柄发送 HD 震动。连接器读取 [VIIPER ns2pro 的左右震动块](https://github.com/hbashton/VIIPER/blob/v0.1.9-rc4.6.6/docs/devices/ns2pro.md)，每侧分别支持 1 至 3 个双频样本，保留包内顺序，逐个应用强度设置和振幅限制。例如 [RenHDrum 的 HD Rumble 2](https://ryuhdr.threedola.workers.dev/pro2-controller) 每 15 毫秒发一包，左右各含 3 个 5 毫秒样本。
+
+多样本包只播放一次。单样本反馈约 83 毫秒后超时，玩家灯更新不会延长震动。蓝牙写入跟不上时优先使用最新的包，实际手感也会受适配器和游戏影响。
+
+在「手柄测试 → 震动」中可以确认实体手柄是否能震动。游戏实际发送非零反馈时，界面会显示「正在接收 Nintendo HD 震动」。
+
+## Xbox 360 游戏震动
 
 默认使用 Xbox 360 / XInput 输出和现有 ViGEmBus，无需新增驱动、Python 或音频组件。到「设置与诊断 → 手柄震动」开启反馈并调整强度；到「手柄测试 → 震动」体验低频、高频、左右侧、轻点和短脉冲。每次测试自动结束，也可点「立即停止」。测试期间丢弃游戏震动，避免混入正在测试的效果；结束后等待游戏的新反馈。
 
@@ -12,7 +20,7 @@
 
 连接仍使用 SYNC 临时 BLE 会话。新增写入仅用于瞬时震动，不发送主机配对、Flash 写入、固件或唤醒命令。回到 NS2 时，先断开 PC 连接，再按 HOME。
 
-## 可选 DualSense 实验模式
+## PlayStation DualSense 原生触觉（实验）
 
 路径为：游戏原生 DualSense 触觉 → 虚拟 USB 音频端点 → 外部 VIIPER V5 → 本应用转换 → NS2 Pro BLE。它只消费后端专用的后置触觉采样，不录制系统、音乐、对白或前置扬声器声道。
 
@@ -20,15 +28,15 @@
 
 - 手动模式需先运行提供 `dualsensecombinedaudioduplexv5` 和 VPCM V5 的 [hbashton/VIIPER](https://github.com/hbashton/VIIPER) 版本。普通旧版、仅 HID 的虚拟 DualSense 不满足触觉音频要求。自动管理模式由本应用检查和启动固定版本。
 - 后端需要兼容的官方签名 [usbip-win2](https://github.com/vadimgrn/usbip-win2/releases) 驱动。自动管理在用户点击安装后才下载缺少的组件并调用官方安装器；检测、切换方式和修改端口都不触发安装，不修改测试签名或 Secure Boot 设置。
-- 手动后端 API 默认端口 3242，可在实验选项里修改；仅允许 IPv4 loopback，原软件需允许本机 API 连接，本应用不读取其密码。v0.8.5 为自动管理后端增加独立认证，见下方说明。
+- 手动后端 API 默认端口 3242，可在「高级选项与组件来源」里修改；仅允许 IPv4 loopback，原软件需允许本机 API 连接，本应用不读取其密码。v0.8.5 为自动管理后端增加独立认证，见下方说明。
 
-手动模式先启动后端，在「设置与诊断 → 游戏模式」选择增强，并在高级选项关闭「自动管理增强后端（推荐）」、设置端口并检测；自动管理无需另开后端。环境就绪后连接手柄，最后启动游戏。切换模式前先断开，同一会话只创建一种虚拟游戏设备。不要让其他手柄桥接软件同时接管实物手柄。保持系统主扬声器为原来的音箱／耳机；本应用不播放虚拟手柄扬声器、不提供麦克风。v0.9.0 新增的六轴功能见[DualSense 体感说明](motion.md)，仅通过增强模式提供，需在游戏或 Steam 中开启。
+手动模式先启动后端，在「设置与诊断 → 游戏识别的手柄」选择 PlayStation DualSense，并在高级选项关闭「自动管理 VIIPER（推荐）」、设置端口并检测；自动管理无需另开后端。环境就绪后连接手柄，最后启动游戏。切换模式前先断开，同一会话只创建一种虚拟游戏设备。不要让其他手柄桥接软件同时接管实物手柄。保持系统主扬声器为原来的音箱／耳机；本应用不播放虚拟手柄扬声器、不提供麦克风。[六轴体感](motion.md) 需在游戏或 Steam 中启用。
 
 原生触觉需要 PC 版本本身提供；部分游戏须关闭该游戏的 Steam Input 转换。单凭同名 NS2 版本支持 HD 震动，无法恢复 Steam 版本没有输出的效果。后端仍会转发普通 DualSense 双电机反馈作为同一模式内的回退；游戏不识别 DualSense 时，需退出游戏、改回 Xbox 模式并重新连接，不能根据暂时没震动自动换设备。
 
 实现严格检查 V5 版本、长度、CRC 和帧序号，处理分段 TCP 数据。使用 0x83 原子媒体帧中的 64 字节、3 kHz 有符号 8 位立体触觉数据，忽略可能重复发布的 0x84 实时副本。前置扬声器采样不参与转换。每侧通过短窗频带分析近似为低／高频参数；断流约 83 ms 后取消原生采样效果，普通游戏恒定震动不受此采样租期限制。此路径不是无损 PCM 透传，也不复现机械自适应扳机阻力。
 
-增强模式中的普通震动以 0x81 原始 USB 输出指令为准，检查普通或改进型震动启用标记；取消启用也按停止处理。0x83 媒体帧中的双电机字段是缓存快照，不用于重新启动旧效果。原生采样的有效期即使在蓝牙写入期间结束，发送器也会在等待新反馈前补发归零。没有逐段播放的效果队列，只保留最新状态与停止屏障。
+DualSense 模式中的普通震动以 0x81 原始 USB 输出指令为准，检查普通或改进型震动启用标记；取消启用也按停止处理。0x83 媒体帧中的双电机字段是缓存快照，不用于重新启动旧效果。原生采样的有效期即使在蓝牙写入期间结束，发送器也会在等待新反馈前补发归零。没有逐段播放的效果队列，只保留最新状态与停止屏障。
 
 ### 许可与来源
 
@@ -58,7 +66,7 @@ DualSense 普通／改进型震动的启用标记及取消启用的停止方式�
 
 0.8.2 增加回归检查，先复现了两处停止问题：蓝牙写入跨过原生采样有效期时漏发停止，以及取消 DualSense 震动启用后仍重复使用后端缓存值。修复后 227 项自动检查通过（带实际增强组件归档检查时为 230 项），覆盖真实 TCP 分段反馈、媒体快照不重播、普通／改进型启停、选择音频触觉及慢写入后的最终归零；通用恒定震动和最新状态合并检查继续通过。用户在《空之轨迹2》中复测，确认增强模式震动可以正常停止；此结论不代表已验证其原生触觉相较通用模式的提升。
 
-本次游戏测试还发现增强连接后，Windows 的默认音频输入／输出可能切换到 DualSense。v0.8.3 及以前需要在系统声音设置中手动切回；v0.8.4 增加自动保持。原设备拔出或仍无声时可在系统声音设置中手动选择，必要时重进游戏；具体操作见 [README](../README.md#可选原生触觉增强)。
+本次游戏测试还发现增强连接后，Windows 的默认音频输入／输出可能切换到 DualSense。v0.8.3 及以前需要在系统声音设置中手动切回；v0.8.4 增加自动保持。原设备拔出或仍无声时可在系统声音设置中手动选择，必要时重进游戏；具体操作见 [使用与排查](usage.md#常见问题)。
 
 ### v0.8.4 · 2026-10-18
 
@@ -70,7 +78,7 @@ DualSense 普通／改进型震动的启用标记及取消启用的停止方式�
 
 ### 按键提示与增强兼容性 · 初步调研
 
-增强模式在本项目中创建的是 `dualsensecombinedaudioduplexv5`，游戏会看到 DualSense HID 和触觉音频端点；[VIIPER 的固定版本文档](https://github.com/hbashton/VIIPER/blob/v0.1.9-rc4.6.6/docs/devices/dualsense.md)与 [DS4Windows 的使用说明](https://github.com/hbashton/DS4Windows#keep-the-detail-lose-the-cable)均将原生游戏触觉建立在 DualSense 输出上。[Steamworks 文档](https://partner.steamgames.com/doc/features/steam_controller/steam_input_gamepad_emulation_bestpractices)说明按键图标由游戏依据输入来源或手柄类型选择。因此，当前增强模式可能使游戏显示 PS 按键图标，本应用的映射预设不能修改游戏的图标资源或显示策略。
+PlayStation 模式创建的是 `dualsensecombinedaudioduplexv5`，游戏会看到 DualSense HID 和触觉音频端点；[VIIPER 的固定版本文档](https://github.com/hbashton/VIIPER/blob/v0.1.9-rc4.6.6/docs/devices/dualsense.md)与 [DS4Windows 的使用说明](https://github.com/hbashton/DS4Windows#keep-the-detail-lose-the-cable)均将原生游戏触觉建立在 DualSense 输出上。[Steamworks 文档](https://partner.steamgames.com/doc/features/steam_controller/steam_input_gamepad_emulation_bestpractices)说明按键图标由游戏依据输入来源或手柄类型选择。选择 DualSense 后，游戏可能显示 PS 按键图标。更改按键布局只会改变按键对应关系。
 
 若游戏提供独立的提示样式设置，可尝试保持 DualSense 输出、只选 Xbox 图标；是否与触觉开关独立，须逐游戏验证。简单改成 Xbox 360 输出只能接收 [XInput 的低／高频双电机强度](https://learn.microsoft.com/en-us/windows/win32/api/xinput/ns-xinput-xinput_vibration)，不能保留这条 DualSense 原生触觉通道。VIIPER 虽提供音频 sidecar，但仅有音频端点不能保证游戏会为另一只 Xbox 设备生成 DualSense 专用触觉；同时呈现两种手柄还需解决游戏选择、反馈归属和重复输入问题。
 

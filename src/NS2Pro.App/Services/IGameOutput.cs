@@ -8,6 +8,7 @@ public interface IGameOutput : IDisposable
     event Action<byte, byte>? RumbleChanged;
     event Action<long>? InputForwarded;
     void Update(XboxReport report, long receivedAt = 0);
+    void UpdateInput(ControllerInput input, MotionState? sample, long receivedAt) => UpdateFrame(input.Xbox, sample, receivedAt);
     void UpdateMotion(MotionState? state);
     // A shared FD2 notification is one input. Buffered outputs must publish both
     // parts together. A missing sample leaves the last motion on its own deadline.

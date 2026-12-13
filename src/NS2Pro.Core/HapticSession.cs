@@ -155,6 +155,9 @@ public sealed class HapticSession : IAsyncDisposable
                         else (frame, silentWait) = HapticProtocol.TestStep(pattern, elapsed);
                     } else if (enabled && inputAvailable && sampledAt < richUntil) {
                         frame = rich;
+                        // Multi-sample HD reports are a short timeline. Replaying the last
+                        // packet for the rest of the lease would turn one tap into a buzz.
+                        if (frame.Left.SampleCount > 1 || frame.Right.SampleCount > 1) rich = default;
                         silentWait = Stopwatch.GetElapsedTime(sampledAt, richUntil);
                     }
                     else frame = enabled && inputAvailable ? desired : default;

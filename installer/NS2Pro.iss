@@ -53,6 +53,7 @@ Name: "chinesesimplified"; MessagesFile: "ChineseSimplified.isl"
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
+Name: "xboxdriver"; Description: "安装 Xbox 360 驱动（ViGEmBus，推荐）"; GroupDescription: "手柄支持（仅使用 Nintendo 或 PlayStation 时可跳过）"; Check: OfferXboxDriver
 Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "快捷方式："
 
 [Files]
@@ -129,6 +130,12 @@ begin
     SuppressibleMsgBox('请先退出{#AppDisplayName}，再运行安装包。如果关闭窗口后仍在后台运行，请从右下角托盘菜单选择「断开并退出」。', mbInformation, MB_OK, IDOK);
 end;
 
+function OfferXboxDriver: Boolean;
+begin
+  { Updates skip the task page. Never add a shared driver without a visible choice. }
+  Result := not UpdatingExistingInstall and not RegKeyExists(HKLM64, 'SYSTEM\CurrentControlSet\Services\ViGEmBus');
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   ExitCode: Integer;
@@ -136,8 +143,8 @@ var
   Started: Boolean;
 begin
   Result := '';
-  if RegKeyExists(HKLM64, 'SYSTEM\CurrentControlSet\Services\ViGEmBus') then exit;
-  WizardForm.PreparingLabel.Caption := '正在安装游戏手柄驱动，请稍候…';
+  if not OfferXboxDriver or not WizardIsTaskSelected('xboxdriver') then exit;
+  WizardForm.PreparingLabel.Caption := '正在安装 Xbox 360 驱动，请稍候…';
   ExtractTemporaryFile('ViGEmBus_1.22.0_x64_x86_arm64.exe');
   DriverPath := ExpandConstant('{tmp}\ViGEmBus_1.22.0_x64_x86_arm64.exe');
   if IsAdminInstallMode then
@@ -145,14 +152,14 @@ begin
   else
     Started := ShellExec('runas', DriverPath, '/exenoui /qn /norestart', '', SW_HIDE, ewWaitUntilTerminated, ExitCode);
   if not Started then begin
-    Result := '无法启动官方驱动安装程序。安装驱动需要管理员权限，请允许权限提示后重试。';
+    Result := '无法启动 Xbox 360 驱动安装程序。请允许管理员权限，或返回取消勾选该驱动，稍后在连接指南中安装。';
     exit;
   end;
   case ExitCode of
     0: Log('ViGEmBus installed successfully.');
     3010, 1641: begin DriverNeedsRestart := True; NeedsRestart := True; end;
   else
-    Result := '游戏手柄驱动安装未完成，错误码 ' + IntToStr(ExitCode) + '。安装日志可帮助排查，也可联系 945558278@qq.com。';
+    Result := 'Xbox 360 驱动安装未完成，错误码 ' + IntToStr(ExitCode) + '。可返回取消勾选该驱动，稍后在连接指南中安装。';
   end;
 end;
 

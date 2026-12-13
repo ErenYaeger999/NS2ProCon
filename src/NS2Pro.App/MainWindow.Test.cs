@@ -76,12 +76,14 @@ public sealed partial class MainWindow
         var style = (Style)Application.Current.Resources[info.IsActive ? "DefaultButtonStyle" : "AccentButtonStyle"];
         if (connectButton.Style != style) connectButton.Style = style;
         statusText.Text = info.Phase switch {
+            ConnectionPhase.Idle when state.RequiresSetup => "连接前请先检查 Nintendo 输出组件。",
             ConnectionPhase.Idle => "先拔掉 USB 线，点击「连接手柄」，再长按顶部 SYNC 键。",
+            ConnectionPhase.Connected when state.Fallback => ConnectionPresentation.FallbackMessage,
             ConnectionPhase.Connected => "",
             _ => info.Message
         };
         statusText.Visibility = statusText.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
-        testReadout?.ShowConnection(state, settings.Layout);
+        testReadout?.ShowConnection(state, settings.LayoutFor(state.Mode));
     }
 
     private FrameworkElement BuildInputPanel()
@@ -182,7 +184,6 @@ public sealed partial class MainWindow
         private readonly TextBlock reports = Text("—", 23, true);
         private readonly TextBlock source = Text("等待连接", 12, false, AppPalette.Muted);
         private readonly TextBlock physical = Text("—", 16, true);
-        private readonly TextBlock logical = Text("—", 16, true);
         private readonly TextBlock output = Text("—", 16, true);
         private readonly TextBlock outputName = Text("", 13, false, AppPalette.Muted);
         private readonly TextBlock footnote = Text("", 12, false, AppPalette.Muted);
@@ -190,8 +191,8 @@ public sealed partial class MainWindow
         private readonly Border physicalKey;
         private readonly SolidColorBrush selected = Brush(AppPalette.Soft), normal = Brush("F4F5F6");
         private readonly SolidColorBrush red = Brush(AppPalette.AccentText), ink = Brush(AppPalette.Text);
-        private bool enhanced;
-        private (int Physical, ushort Buttons, byte Left, byte Right, int Recent, bool Available, bool Enhanced)? last;
+        private GameOutputMode mode;
+        private (int Physical, ushort Buttons, byte Left, byte Right, int Recent, bool Available, GameOutputMode Mode, uint Native)? last;
 
         public bool Compact
         {
@@ -217,7 +218,7 @@ public sealed partial class MainWindow
                 ConnectionRow(Text("实时输入", 17, true), source), metrics } }, 20));
 
             layout.Click += (_, _) => openMapping();
-            ToolTipService.SetToolTip(layout, "打开按键映射，更改布局");
+            ToolTipService.SetToolTip(layout, "查看按键映射和背键设置");
             var values = new Grid { RowSpacing = 12 };
             void AddRow(FrameworkElement row, bool expand = false) {
                 Grid.SetRow(row, values.RowDefinitions.Count);
@@ -238,7 +239,6 @@ public sealed partial class MainWindow
             var heading = Text("按键映射", 17, true); heading.VerticalAlignment = VerticalAlignment.Center;
             AddRow(ConnectionRow(heading, layout));
             AddRow(Line(Text("手柄按键", 13, false, AppPalette.Muted), physicalKey), true);
-            AddRow(Line(Text("逻辑按键", 13, false, AppPalette.Muted), Key(logical)), true);
             AddRow(Line(outputName, Key(output)), true);
             AddRow(new Border { Height = 1, Background = Brush(AppPalette.Border) });
             footnote.MinHeight = 36;
@@ -251,14 +251,18 @@ public sealed partial class MainWindow
         public void ShowConnection(ConnectionPresentation view, ButtonLayout preset)
         {
             var info = view.Info;
-            enhanced = view.Enhanced;
+            mode = view.Mode;
             source.Text = view.Connected ? "正在接收" : view.PhaseLabel;
             string hz = view.Connected ? $"{info.Hertz:F1} Hz" : "—";
             rate.Text = hz;
             reports.Text = view.Connected ? $"{info.Reports:N0}" : "—";
             CompactStats.Text = view.Connected ? $"{hz}  ·  {info.Reports:N0} 份报告" : "等待输入";
-            outputName.Text = enhanced ? "DualSense" : "Xbox 360";
-            layout.Content = preset == ButtonLayout.Labels ? "按字母  ›" : "按位置  ›";
+            outputName.Text = mode switch {
+                GameOutputMode.Switch2Pro => "Switch 2 Pro",
+                GameOutputMode.DualSenseExperimental => "DualSense",
+                _ => "Xbox 360"
+            };
+            layout.Content = mode.LayoutName(preset) + " 布局  ›";
         }
 
         public void ShowInput(ControllerInput? input, ControllerInput? recent)
@@ -269,15 +273,15 @@ public sealed partial class MainWindow
             bool down = Id(input) != 0;
             var shown = down ? input : recent;
             var report = shown?.Xbox ?? default;
-            var key = (Id(input), report.Buttons, report.LeftTrigger, report.RightTrigger, Id(recent), input != null, enhanced);
+            var key = (Id(input), report.Buttons, report.LeftTrigger, report.RightTrigger, Id(recent), input != null, mode, shown?.NintendoButtons ?? 0u);
             if (last == key) return;
             last = key;
             physicalKey.Background = down ? selected : normal;
             physical.Foreground = down ? red : ink;
             physical.Text = shown is null ? "—" : PhysicalLabels(shown);
-            logical.Text = shown is null ? "—" : XboxLabels(report);
-            output.Text = enhanced && shown is not null ? XboxLabels(report, true) : logical.Text;
-            bool noOutput = shown is not null && report.Buttons == 0 && report.LeftTrigger == 0 && report.RightTrigger == 0;
+            output.Text = shown is null ? "—" : mode == GameOutputMode.Switch2Pro ?
+                NintendoLabels(shown) : XboxLabels(report, mode == GameOutputMode.DualSenseExperimental);
+            bool noOutput = shown is not null && output.Text == "未映射";
             bool hasRear = ControllerProtocol.IsPressed("GL", shown) || ControllerProtocol.IsPressed("GR", shown);
             footnote.Text = input is null ? "连接手柄后，可查看按键在游戏中的对应关系。" :
                 recent is not null && Id(recent) != Id(input) ? "最近按下  " + PhysicalLabels(recent) + "  ·  保留 1 秒" :
@@ -285,13 +289,20 @@ public sealed partial class MainWindow
                 noOutput ? "此按键仅用于检测，未映射到游戏。" : down ? "松开后保留最近记录 1 秒。" :
                 "按下任意按键，在这里查看映射结果。";
             CompactKeys.Text = shown is null ? footnote.Text :
-                (down ? "手柄 " : "最近按下 ") + physical.Text + "    →    逻辑键 " + logical.Text +
+                (down ? "手柄 " : "最近按下 ") + physical.Text +
                 "    →    " + outputName.Text + "  " + output.Text +
                 (down && recent is not null && Id(recent) != Id(input) ? "\n最近按下  " + PhysicalLabels(recent) : "");
         }
     }
     private static readonly string[] Keys = ["A","B","X","Y","L","R","ZL","ZR","−","+","LS","RS","↑","↓","←","→","HOME","截图","GL","GR","C"];
     private static string PhysicalLabels(ControllerInput input) => string.Join(" + ", Keys.Where(key => ControllerProtocol.IsPressed(key, input)));
+    private static string NintendoLabels(ControllerInput input)
+    {
+        uint buttons = input.NintendoButtons;
+        return buttons == 0 ? "未映射" : PhysicalLabels(input with {
+            RightButtons = (byte)buttons, LeftButtons = (byte)(buttons >> 8), ExtraButtons = (byte)(buttons >> 16)
+        });
+    }
     private static string XboxLabels(XboxReport input, bool dualSense = false)
     {
         var pressed = new List<string>();

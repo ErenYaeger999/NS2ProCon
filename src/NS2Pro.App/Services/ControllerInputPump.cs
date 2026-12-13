@@ -11,6 +11,7 @@ internal sealed class ControllerInputPump : IAsyncDisposable
 {
     private readonly InputStreamSession physical;
     private readonly IGameOutput output;
+    private readonly GameOutputMode mode;
     private readonly HapticSession? rumble;
     private readonly MotionSession? motion;
     private readonly InputPerformance performance;
@@ -34,8 +35,9 @@ internal sealed class ControllerInputPump : IAsyncDisposable
 
     public ControllerInputPump(InputStreamSession physical, IGameOutput output, HapticSession? rumble,
         MotionSession? motion, InputPerformance performance, AppSettings settings, StickCalibration[] calibration,
-        Action<ControllerInput?, bool, bool> publish, Action remember, Func<long>? timestamp = null)
+        Action<ControllerInput?, bool, bool> publish, Action remember, Func<long>? timestamp = null, GameOutputMode? mode = null)
     {
+        this.mode = mode ?? settings.RequestedOutput;
         this.physical = physical; this.output = output; this.rumble = rumble; this.motion = motion;
         this.performance = performance; this.settings = settings; this.calibration = calibration;
         this.publish = publish; this.remember = remember;
@@ -88,7 +90,7 @@ internal sealed class ControllerInputPump : IAsyncDisposable
     {
         lock (gate) {
             if (!physical.Accepts(InputReportSource.Native)) return;
-            var input = settings.GetInputSettings();
+            var input = settings.GetInputSettings(mode);
             var decoded = ControllerProtocol.Decode(packet, calibration[0], calibration[1], input.Layout, input.Deadzone, input.Rear);
             if (!physical.Record(InputReportSource.Native, at)) return;
             powerInfo = packet[1];
@@ -103,7 +105,7 @@ internal sealed class ControllerInputPump : IAsyncDisposable
         lock (gate) {
             if (!physical.AcceptCommonReport(packet, at)) return false;
             if (physical.Source == InputReportSource.Common) {
-                var input = settings.GetInputSettings();
+                var input = settings.GetInputSettings(mode);
                 var decoded = ControllerProtocol.DecodeCommon(packet, calibration[0], calibration[1], input.Layout,
                     input.Deadzone, powerInfo.GetValueOrDefault(), input.Rear);
                 if (!physical.Record(InputReportSource.Common, at)) return false;
@@ -132,10 +134,10 @@ internal sealed class ControllerInputPump : IAsyncDisposable
             if (capture is null && RearButtonCapture.Released(decoded)) suppressUntilRelease = false;
         }
         if (!suppressUntilRelease) {
-            try { output.UpdateFrame(decoded.Xbox, sampled ? motion!.Output : null, at); }
+            try { output.UpdateInput(decoded, sampled ? motion!.Output : null, at); }
             catch (Exception error) { physical.End("游戏输入输出异常", error: error); throw; }
             rumble?.SetInputAvailable(motion?.Status.Calibrating != true);
-        } else decoded = decoded with { Xbox = default };
+        } else decoded = decoded with { Xbox = default, NintendoButtons = 0 };
         // A held trigger must not hide a short face-button tap between UI ticks.
         static int Keys(ControllerInput? state) => state is null ? 0 :
             state.RightButtons | (state.LeftButtons << 8) | (state.ExtraButtons << 16);

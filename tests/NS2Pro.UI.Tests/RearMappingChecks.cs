@@ -28,19 +28,6 @@ internal static partial class Program
         var previewGL = Find<TextBlock>("PreviewGL");
         var previewGR = Find<TextBlock>("PreviewGR");
         var options = Field<Dictionary<ButtonLayout, RadioButton>>(Field<object>(window, "live"), "layoutOptions");
-        static async Task InvokeAsync(ButtonBase button)
-        {
-            var peer = FrameworkElementAutomationPeer.CreatePeerForElement(button);
-            if (!button.IsEnabled || peer?.GetPattern(PatternInterface.Invoke) is not IInvokeProvider invoke)
-                throw new Exception("Cannot invoke " + button.Name);
-            var clicked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            void OnClick(object sender, RoutedEventArgs args) => clicked.TrySetResult();
-            button.Click += OnClick;
-            try {
-                invoke.Invoke();
-                await clicked.Task.WaitAsync(TimeSpan.FromSeconds(2));
-            } finally { button.Click -= OnClick; }
-        }
         static void Choose(ComboBox box, RearButtonTarget target) =>
             box.SelectedItem = box.Items.Cast<ComboBoxItem>().Single(item => Equals(item.Tag, target));
         void CheckPair(RearButtonMapping expected)
@@ -73,13 +60,14 @@ internal static partial class Program
         var center = new StickCalibration(new(2048, 2048), new(2047, 2047), new(2048, 2048));
         ControllerInput Native(byte extra) => ControllerProtocol.Decode(
             [0, 0x20, 0, 0, extra, 0, 8, 128, 0, 8, 128], center, center, settings.Layout, settings.Deadzone, settings.RearButtons);
+        settings.PlayStationLayout = ButtonLayout.Labels;
         var enhanced = new ConnectionInfo(ConnectionPhase.Connected, "已连接") { Output = GameOutputMode.DualSenseExperimental };
         setInput(enhanced, Native(0));
         if (!recordGL.IsEnabled || !recordGR.IsEnabled || !previewGL.Text.Contains('A') || !previewGL.Text.Contains('×'))
             throw new Exception($"Connected rear recording or A preview missing at {width}: {previewGL.Text}");
         options[ButtonLayout.Positions].IsChecked = true;
         CheckPair(pair);
-        if (!previewGL.Text.Contains('B') || !previewGL.Text.Contains('○') || !previewGR.Text.Contains("L2"))
+        if (previewGL.Text.Contains('B') || !previewGL.Text.Contains('○') || !previewGR.Text.Contains("L2"))
             throw new Exception($"Rear previews ignore layout or actual output: {previewGL.Text}, {previewGR.Text}");
         await InspectRearCardAsync(root, scroll, width, gl, gr, recordGL, recordGR, reset, previewGL, previewGR);
         if (width == 1200) {
@@ -131,25 +119,28 @@ internal static partial class Program
         var readout = Field<object>(window, "testReadout");
         var compact = (TextBlock)readout.GetType().GetProperty("CompactKeys")!.GetValue(readout)!;
         var physicalZL = (ProgressBar)window.GetType().GetProperty("leftTrigger", Private)!.GetValue(window)!;
-        void CheckInput(ConnectionInfo connection, ControllerInput input, string physical, string logical, string output)
+        void CheckInput(ConnectionInfo connection, ControllerInput input, string physical, string output)
         {
             setInput(connection, input);
             string Reading(string name) => Field<TextBlock>(readout, name).Text;
-            if (Reading("physical") != physical || Reading("logical") != logical || Reading("output") != output ||
+            if (Reading("physical") != physical || Reading("output") != output ||
                 compact.Visibility == Visibility.Visible && (!compact.Text.Contains(physical) ||
-                    !compact.Text.Contains(logical) || !compact.Text.Contains(output)))
-                throw new Exception($"Rear readout {width} expected {physical} / {logical} / {output}, got {compact.Text}");
+                    !compact.Text.Contains(output)))
+                throw new Exception($"Rear readout {width} expected {physical} / {output}, got {compact.Text}");
             if (physicalZL.Value != 0) throw new Exception("GR bound to ZL also lights the physical trigger");
         }
         var xbox = enhanced with { Output = GameOutputMode.Xbox };
-        CheckInput(xbox, Native(8), "GL", "B", "B");
-        CheckInput(xbox, Native(4), "GR", "LT", "LT");
-        CheckInput(xbox, Native(12), "GL + GR", "B + LT", "B + LT");
+        if (settings.Layout != ButtonLayout.Labels || settings.PlayStationLayout != ButtonLayout.Positions)
+            throw new Exception("PlayStation layout leaked to Xbox");
+        settings.Layout = ButtonLayout.Positions;
+        CheckInput(xbox, Native(8), "GL", "B");
+        CheckInput(xbox, Native(4), "GR", "LT");
+        CheckInput(xbox, Native(12), "GL + GR", "B + LT");
         var common = new byte[63];
         common[7] = 3; // FD2 bits 24 and 25 are GR and GL.
         new byte[] { 0, 8, 128, 0, 8, 128 }.CopyTo(common, 10);
         CheckInput(enhanced, ControllerProtocol.DecodeCommon(common, center, center, settings.Layout,
-            settings.Deadzone, 0x20, settings.RearButtons), "GL + GR", "B + LT", "○ + L2");
+            settings.Deadzone, 0x20, settings.RearButtons), "GL + GR", "○ + L2");
         Navigate(window, "mapping");
         root.UpdateLayout();
         CheckPair(pair);
@@ -166,16 +157,41 @@ internal static partial class Program
         Passed.Add($"Rear mapping {width}: independent and shared targets, persistence, reset, recording availability and Xbox / DualSense readouts");
     }
 
+    private static async Task InvokeAsync(ButtonBase button)
+    {
+        var peer = FrameworkElementAutomationPeer.CreatePeerForElement(button);
+        if (!button.IsEnabled || peer?.GetPattern(PatternInterface.Invoke) is not IInvokeProvider invoke)
+            throw new Exception("Cannot invoke " + button.Name);
+        var clicked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void OnClick(object sender, RoutedEventArgs args) => clicked.TrySetResult();
+        button.Click += OnClick;
+        try {
+            invoke.Invoke();
+            await clicked.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        } finally { button.Click -= OnClick; }
+    }
+
     private static async Task InspectRearCardAsync(FrameworkElement root, ScrollViewer scroll, int width,
         params FrameworkElement[] items)
     {
-        await Task.Delay(80);
+        // BuildPage queues its return to the top at low priority. Wait behind it
+        // before moving to the rear controls, even on a busy desktop.
+        var navigated = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (!root.DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => navigated.TrySetResult()))
+            throw new Exception("Window closed before navigation settled");
+        await navigated.Task.WaitAsync(TimeSpan.FromSeconds(3));
         root.UpdateLayout();
         Rect Bounds(FrameworkElement item) => item.TransformToVisual(scroll).TransformBounds(new(0, 0, item.ActualWidth, item.ActualHeight));
         double top = items.Min(item => Bounds(item).Top), bottom = items.Max(item => Bounds(item).Bottom);
-        scroll.ChangeView(null, Math.Max(0, scroll.VerticalOffset + (top + bottom - scroll.ViewportHeight) / 2), null, true);
-        await Task.Delay(80);
-        root.UpdateLayout();
+        var target = Math.Clamp(scroll.VerticalOffset + (top + bottom - scroll.ViewportHeight) / 2, 0, scroll.ScrollableHeight);
+        scroll.ChangeView(null, target, null, true);
+        var elapsed = System.Diagnostics.Stopwatch.StartNew();
+        do {
+            await Task.Delay(16);
+            root.UpdateLayout();
+            if (elapsed.Elapsed > TimeSpan.FromSeconds(3))
+                throw new Exception($"Rear mapping scroll at {width} stopped at {scroll.VerticalOffset}, expected {target}");
+        } while (Math.Abs(scroll.VerticalOffset - target) > 1);
         for (int i = 0; i < items.Length; i++) {
             var item = items[i];
             var rect = Bounds(item);

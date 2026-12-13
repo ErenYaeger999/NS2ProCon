@@ -31,6 +31,7 @@ public sealed record MotionStatus(bool Receiving, bool Calibrating, bool Calibra
 public static class MotionProtocol
 {
     public static readonly Guid InputUuid = new("ab7de9be-89fe-49ad-828f-118f09df7fd2");
+    internal const double GyroScale = .07, AccelScale = 1d / 4096;
     public const int FreshnessMilliseconds = 120;
 
     public static MotionReading? Decode(ReadOnlySpan<byte> data)
@@ -38,11 +39,10 @@ public static class MotionProtocol
         if (data.Length < 60) return null;
         // Nintendo -> SDL/PlayStation: X, Z, -Y. The Pro gain is distinct from Joy-Con 2.
         // Cross-checked against SDL Switch2 and Switch2Connect; independently implemented.
-        const double gyroScale = .07, accelScale = 1d / 4096;
         return new(BinaryPrimitives.ReadUInt32LittleEndian(data), BinaryPrimitives.ReadUInt32LittleEndian(data[42..]),
             25 + Read(data, 46) / 126.9,
-            new(Read(data, 54) * gyroScale, Read(data, 58) * gyroScale, -Read(data, 56) * gyroScale),
-            new(Read(data, 48) * accelScale, Read(data, 52) * accelScale, -Read(data, 50) * accelScale));
+            new(Read(data, 54) * GyroScale, Read(data, 58) * GyroScale, -Read(data, 56) * GyroScale),
+            new(Read(data, 48) * AccelScale, Read(data, 52) * AccelScale, -Read(data, 50) * AccelScale));
     }
     private static double Read(ReadOnlySpan<byte> data, int offset) => BinaryPrimitives.ReadInt16LittleEndian(data.Slice(offset, 2));
 

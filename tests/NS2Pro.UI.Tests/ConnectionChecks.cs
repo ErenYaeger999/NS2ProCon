@@ -44,6 +44,25 @@ internal static partial class Program
         if (!selfTests.SequenceEqual(new[] { external, managed })) throw new Exception("Explicit self-test skipped or repeated");
         Passed.Add("Managed and external preflight leave audio devices alone, explicit checks and installation still self-test");
 
+        const GameOutputMode nintendo = GameOutputMode.Switch2Pro;
+        var nsChecks = new ConnectionChecks(_ => Task.CompletedTask,
+            ct => preparation.CompletePreparationAsync(managed, false, false, ct, nintendo),
+            _ => throw new Exception("Nintendo must not require Xbox drivers"));
+        if (await nsChecks.SelectAsync(nintendo, default) != nintendo ||
+            !preparation.Status.Message.Contains("Switch 2 Pro") || selfTests.Count != 2)
+            throw new Exception("Switch 2 Pro prepared the wrong persona or audio");
+        try {
+            await (nsChecks with { Enhanced = _ => Task.FromResult(false) }).SelectAsync(nintendo, default);
+            throw new Exception("Nintendo preference silently fell back");
+        } catch (ConnectionFailure e) when (e.Remedy == ConnectionRemedy.Enhancement) { }
+        var nsFactory = new GameOutputFactory(() => throw new Exception("Unexpected Xbox creation"),
+            _ => throw new IOException("ns2pro not available"));
+        try {
+            await nsFactory.OpenAsync(nintendo, _ => throw new Exception("Unexpected Xbox recovery"), default);
+            throw new Exception("Nintendo attach failure was ignored");
+        } catch (ConnectionFailure e) when (e.Remedy == ConnectionRemedy.Enhancement && e.Message.Contains("ns2pro")) { }
+        Passed.Add("Nintendo never probes DualSense audio or silently falls back to Xbox");
+
         int opens = 0, drivers = 0, common = 0;
         var pad = new ProbePad();
         Task<EnvironmentItem> CheckDriver(CancellationToken _) {
@@ -110,6 +129,63 @@ internal static partial class Program
         Passed.Add("A spent optional audio budget keeps verified output, cancellation during fallback never opens Xbox");
     }
 
+    private static async Task CheckOutputGuideAsync(MainWindow window, ControllerService service, AppSettings settings,
+        ConnectionGuideView guide, EnhancementService manager)
+    {
+        var status = manager.GetType().GetField("status", Private)!;
+        var pending = new TaskCompletionSource<EnvironmentReport>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var modes = new List<GameOutputMode>();
+        var system = new EnvironmentItem("Windows", true, "已就绪");
+        var bluetooth = new EnvironmentItem("蓝牙", true, "已就绪");
+        var xbox = new EnvironmentItem("Xbox 驱动", false, "缺少 ViGEmBus", ConnectionRemedy.Driver);
+        var xboxReport = new EnvironmentReport(system, bluetooth, xbox);
+        settings.RequestedOutput = GameOutputMode.Xbox;
+        guide.CheckEnvironment = mode => {
+            modes.Add(mode);
+            return mode == GameOutputMode.Xbox ? pending.Task : Task.FromResult(new EnvironmentReport(system, bluetooth, null));
+        };
+        Navigate(window, "setup");
+        var scan = guide.RefreshEnvironmentAsync();
+        if (scan.IsCompleted || Field<Button>(guide, "start").IsEnabled) throw new Exception("Unexpected guide check state");
+        window.Content.UpdateLayout();
+        await InvokeAsync(Field<HyperlinkButton>(guide, "chooseOutput"));
+        if (Field<string>(window, "selectedPage") != "settings") throw new Exception("First-run output picker is unreachable");
+        var radios = Descendants(Field<Grid>(window, "gameMode")).OfType<RadioButton>().ToArray();
+        radios.Single(b => Equals(b.Tag, GameOutputMode.Switch2Pro)).IsChecked = true;
+        pending.SetResult(xboxReport);
+        await scan.WaitAsync(TimeSpan.FromSeconds(3));
+        var start = Field<Button>(guide, "start");
+        var repair = Field<Button>(guide, "repair");
+        var driver = Field<Button>(guide, "driver");
+        if (!modes.SequenceEqual(new[] { GameOutputMode.Xbox, GameOutputMode.Switch2Pro }) || !start.IsEnabled ||
+            driver.Visibility == Visibility.Visible || !Field<TextBlock>(guide, "outputHelp").Text.Contains("Nintendo") ||
+            Field<StackPanel>(guide, "checks").Children.OfType<TextBlock>().Any(t => t.Text.Contains("Xbox")))
+            throw new Exception("Guide reused an Xbox scan after switching to Nintendo");
+        Passed.Add("First-run device link opens settings and stale Xbox scans are discarded after a Nintendo selection");
+        status.SetValue(manager, new EnhancementStatus(EnhancementPhase.NotInstalled, "需要安装 VIIPER"));
+        guide.Update();
+        if (driver.Visibility == Visibility.Visible || repair.Visibility != Visibility.Visible || start.IsEnabled ||
+            Field<Button>(guide, "sync").Visibility == Visibility.Visible || Field<TextBlock>(guide, "connectionStatus").Text.Contains("开始连接"))
+            throw new Exception("Guide prompts for Xbox or SYNC before Nintendo components are ready");
+        Navigate(window, "overview");
+        var repairAction = Field<Button>(Field<object>(window, "live"), "connectButton");
+        if (!Equals(repairAction.Content, "检查输出组件")) throw new Exception("Overview prompts SYNC without Nintendo components");
+        await InvokeAsync(repairAction);
+        if (Field<string>(window, "selectedPage") != "settings" || service.Info.Phase != ConnectionPhase.Idle)
+            throw new Exception("Nintendo component repair unexpectedly started a connection");
+        status.SetValue(manager, new EnhancementStatus(EnhancementPhase.Cancelled, "已取消"));
+        guide.Update();
+        if (!start.IsEnabled || repair.Visibility == Visibility.Visible || driver.Visibility == Visibility.Visible)
+            throw new Exception("Cancellation blocks the next Nintendo attempt");
+        status.SetValue(manager, new EnhancementStatus(EnhancementPhase.Ready, "已就绪"));
+        window.GetType().GetMethod("UpdateEnhancementUi", Private)!.Invoke(window, null);
+        var connect = Field<Button>(window, "modeConnection");
+        if (connect.Visibility != Visibility.Visible || !connect.IsEnabled || !Equals(connect.Content, "连接手柄") ||
+            Field<Button>(window, "enhancementAction").Visibility != Visibility.Collapsed)
+            throw new Exception("Ready output settings have no unique connection action");
+        Passed.Add("Nintendo setup routes to component repair before SYNC, retries after cancellation and has a single connect action");
+    }
+
     private static async Task CheckConnectionWorkflowAsync(MainWindow window, ControllerService service,
         AppSettings settings, ConnectionGuideView guide)
     {
@@ -117,6 +193,8 @@ internal static partial class Program
         Navigate(window, "overview");
         var manager = Field<EnhancementService>(window, "enhancement");
         var status = manager.GetType().GetField("status", Private)!;
+        await CheckOutputGuideAsync(window, service, settings, guide, manager);
+        Navigate(window, "overview");
         var notice = Field<TextBlock>(window, "enhancementMessage");
         void Refresh() => window.GetType().GetMethod("UpdateEnhancementUi", Private)!.Invoke(window, null);
         async Task Start(ConnectionPhase expected)
@@ -135,7 +213,7 @@ internal static partial class Program
         var ok = new EnvironmentItem("Windows", true, "Windows 就绪");
         var ready = new EnvironmentItem("蓝牙", true, "蓝牙就绪");
         var missing = new EnvironmentItem("通用驱动", false, "缺少 ViGEmBus", ConnectionRemedy.Driver);
-        guide.CheckEnvironment = () => Task.FromResult(new EnvironmentReport(ok, ready, missing));
+        guide.CheckEnvironment = _ => Task.FromResult(new EnvironmentReport(ok, ready, missing));
         try {
             var factory = new GameOutputFactory(() => throw new MissingDriverException(), _ => throw new OperationCanceledException());
             foreach (var mode in Enum.GetValues<GameOutputMode>()) {
@@ -144,14 +222,14 @@ internal static partial class Program
                     && !failure.Message.Contains("蓝牙")) { }
             }
             Passed.Add("An output failing after device discovery offers driver or enhancement recovery, not a Bluetooth timeout");
-            settings.PreferNativeHaptics = true;
+            settings.RequestedOutput = NS2Pro.App.Services.GameOutputMode.DualSenseExperimental;
             status.SetValue(manager, new EnhancementStatus(EnhancementPhase.Ready, "组件已就绪"));
             int commonCalls = 0;
             service.PreviewChecks = new(_ => Task.CompletedTask, _ => Task.FromResult(true),
                 _ => { commonCalls++; return Task.FromResult(missing); });
             await Start(ConnectionPhase.Searching);
             Refresh();
-            if (commonCalls != 0 || !service.Presentation.Enhanced || notice.Text.Contains("已连接"))
+            if (commonCalls != 0 || !service.Presentation.PlayStation || notice.Text.Contains("已连接"))
                 throw new Exception("Ready enhancement requires ViGEmBus or calls searching connected");
             foreach (var phase in new[] { ConnectionPhase.Connected, ConnectionPhase.WaitingForInput, ConnectionPhase.Stopping }) {
                 service.GetType().GetField("info", Private)!.SetValue(service, service.Info with { Phase = phase });
@@ -161,18 +239,33 @@ internal static partial class Program
             await service.StopAsync();
             await guide.RefreshEnvironmentAsync();
             if (!Field<Button>(guide, "start").IsEnabled) throw new Exception("Guide blocks ready enhancement without common driver");
-            settings.PreferNativeHaptics = false; guide.Update();
+            settings.RequestedOutput = NS2Pro.App.Services.GameOutputMode.Xbox; guide.Update();
             if (Field<Button>(guide, "start").IsEnabled) throw new Exception("Guide cached previous game mode");
             Passed.Add("Ready enhancement searches without ViGEmBus, mode changes refresh the guide and only connected means ready");
-            settings.PreferNativeHaptics = true;
+            settings.RequestedOutput = NS2Pro.App.Services.GameOutputMode.DualSenseExperimental;
             status.SetValue(manager, new EnhancementStatus(EnhancementPhase.Error, "增强不可用"));
             service.PreviewChecks = new(_ => Task.CompletedTask, _ => Task.FromResult(false),
                 _ => Task.FromResult(new EnvironmentItem("通用驱动", true, "通用驱动就绪")));
             await Start(ConnectionPhase.Searching);
-            if (!service.Presentation.Fallback || !settings.PreferNativeHaptics || Field<string>(window, "selectedPage") != "overview")
+            if (!service.Presentation.Fallback || settings.RequestedOutput != NS2Pro.App.Services.GameOutputMode.DualSenseExperimental || Field<string>(window, "selectedPage") != "overview")
                 throw new Exception("Failed enhancement blocks search or loses preference");
             Passed.Add("Failed enhancement reaches the actual Xbox search state without overwriting the preference");
-            await service.StopAsync();
+            Navigate(window, "settings");
+            var stop = Field<Button>(window, "modeConnection");
+            RadioButton SelectedDevice() => Descendants(Field<Grid>(window, "gameMode")).OfType<RadioButton>().Single(r => r.IsChecked == true);
+            if (!Equals(SelectedDevice().Tag, GameOutputMode.Xbox) || SelectedDevice().IsEnabled ||
+                Field<Border>(window, "motionSettings").Visibility != Visibility.Collapsed ||
+                Field<StackPanel>(window, "enhancementPanel").Visibility != Visibility.Collapsed ||
+                !Field<TextBlock>(window, "modeHint").Text.Contains("Xbox") || !Equals(stop.Content, "取消连接"))
+                throw new Exception("Fallback settings show the preference instead of the active Xbox device");
+            await InvokeAsync(stop);
+            for (int i = 0; i < 60 && !SelectedDevice().IsEnabled; i++) await Task.Delay(20);
+            if (service.Info.Phase != ConnectionPhase.Idle || Field<string>(window, "selectedPage") != "settings" ||
+                !SelectedDevice().IsEnabled || !Equals(SelectedDevice().Tag, GameOutputMode.DualSenseExperimental) ||
+                settings.RequestedOutput != GameOutputMode.DualSenseExperimental)
+                throw new Exception("Cancelling in settings lost the PS preference or navigated away");
+            Passed.Add("Xbox fallback hides PS settings, cancellation restores DualSense in place");
+            Navigate(window, "overview");
             service.PreviewChecks = service.PreviewChecks with { Common = _ => Task.FromResult(missing) };
             await Start(ConnectionPhase.Error);
             guide.Update();
@@ -184,7 +277,15 @@ internal static partial class Program
             service.PreviewChecks = service.PreviewChecks with {
                 Platform = _ => throw new ConnectionFailure("蓝牙已关闭", ConnectionRemedy.Bluetooth) };
             await Start(ConnectionPhase.Error);
-            if (service.Info.ActionText != "打开蓝牙设置") throw new Exception("Wrong Bluetooth recovery action");
+            window.GetType().GetMethod("UpdateStatus", Private)!.Invoke(window, [service.Info]);
+            var live = Field<object>(window, "live");
+            var guidance = (TextBlock)live.GetType().GetProperty("gameModeHelp")!.GetValue(live)!;
+            guide.Update();
+            if (service.Info.ActionText != "打开蓝牙设置" || !guidance.Text.Contains("蓝牙") ||
+                guidance.Text.Contains("VIIPER") || Field<Button>(guide, "repair").Visibility == Visibility.Visible ||
+                Field<Button>(guide, "bluetooth").Visibility != Visibility.Visible || Field<Button>(guide, "start").IsEnabled ||
+                Field<Button>(guide, "driver").Visibility == Visibility.Visible)
+                throw new Exception("Bluetooth failure is mistaken for a virtual output failure");
             await service.StopAsync();
             var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             service.PreviewChecks = new(_ => Task.CompletedTask, async ct => {
@@ -197,8 +298,40 @@ internal static partial class Program
             Passed.Add("Bluetooth failure offers Windows settings and cancelled preparation never falls back");
         } finally {
             await service.StopAsync(); service.PreviewChecks = null;
-            settings.PreferNativeHaptics = false;
+            settings.RequestedOutput = NS2Pro.App.Services.GameOutputMode.Xbox;
             status.SetValue(manager, new EnhancementStatus(EnhancementPhase.Unchecked, "等待检测"));
+        }
+    }
+
+    // Keep the README illustration reproducible, separate from the mock update and keyboard-focus checks.
+    private static async Task CaptureOverviewAsync(MainWindow window, ControllerService controller, AppSettings settings)
+    {
+        if (!Environment.GetCommandLineArgs().Contains("--capture-layout")) return;
+        Navigate(window, "overview");
+        var info = controller.GetType().GetField("info", Private)!;
+        var input = controller.GetType().GetField("input", Private)!;
+        var original = controller.Info;
+        var oldLayout = settings.Layout;
+        var root = (FrameworkElement)window.Content;
+        try {
+            settings.Layout = ButtonLayout.Labels;
+            window.GetType().GetMethod("UpdateMappingSummary", Private)!.Invoke(window, null);
+            var connected = new ConnectionInfo(ConnectionPhase.Connected, "已连接", Hertz: 66.7, Reports: 133) { Output = GameOutputMode.Xbox };
+            info.SetValue(controller, connected);
+            input.SetValue(controller, new ControllerInput(new XboxReport { Buttons = 0x1000 }, default, default, default, default, 2, 0, 0, 80));
+            Field<InputPerformance>(controller, "performance").RecordForward(Stopwatch.GetTimestamp() - Stopwatch.Frequency / 2000);
+            window.GetType().GetMethod("UpdateStatus", Private)!.Invoke(window, [connected]);
+            Field<Button>(Field<object>(window, "live"), "openTest").Focus(FocusState.Pointer);
+            Field<ScrollViewer>(window, "pageScroll").ChangeView(null, 0, null, true);
+            root.UpdateLayout();
+            await Task.Delay(400);
+            await Capture(root, "readme-overview.png");
+        } finally {
+            settings.Layout = oldLayout;
+            info.SetValue(controller, original);
+            input.SetValue(controller, null);
+            Field<InputPerformance>(controller, "performance").Reset();
+            window.GetType().GetMethod("UpdateStatus", Private)!.Invoke(window, [original]);
         }
     }
 
@@ -208,10 +341,10 @@ internal static partial class Program
         var root = (FrameworkElement)window.Content;
         var scroll = Field<ScrollViewer>(window, "pageScroll");
         var ok = new EnvironmentItem("Windows", true, "已就绪");
-        guide.CheckEnvironment = () => Task.FromResult(new EnvironmentReport(ok,
+        guide.CheckEnvironment = _ => Task.FromResult(new EnvironmentReport(ok,
             new("蓝牙", true, "已就绪"), new("通用驱动", true, "已就绪")));
         settings.Layout = ButtonLayout.Labels;
-        settings.PreferNativeHaptics = false;
+        settings.RequestedOutput = NS2Pro.App.Services.GameOutputMode.Xbox;
         var original = window.AppWindow.Size;
         void Set(ConnectionInfo info, ControllerInput? input = null)
         {
@@ -274,17 +407,21 @@ internal static partial class Program
                 throw new Exception($"Test {width} controller at {origin.X},{origin.Y} measures {model.ActualWidth} x {model.ActualHeight} in {contentWidth} x {scroll.ViewportHeight}");
             var readout = Field<object>(window, "testReadout");
             string Reading(string name) => Field<TextBlock>(readout, name).Text;
-            if (Reading("physical") != "A" || Reading("logical") != "A" || Reading("output") != "A")
+            if (Reading("physical") != "A" || Reading("output") != "A")
                 throw new Exception("The live Xbox preview does not show A");
             settings.Layout = ButtonLayout.Positions;
             Set(new(ConnectionPhase.Connected, "已连接", Hertz: 65.6, Reports: 4705) { Output = GameOutputMode.DualSenseExperimental },
                 new(new XboxReport { Buttons = 0x2000, LeftTrigger = 255 }, default, default, default, default, 2, 32, 0, 80));
             root.UpdateLayout();
-            if (Reading("physical") != "A + ZL" || Reading("logical") != "B + LT" || Reading("output") != "○ + L2" ||
+            if (Reading("physical") != "A + ZL" || Reading("output") != "○ + L2" ||
                 Math.Abs(model.TransformToVisual(scroll).TransformPoint(default).Y - origin.Y) > 1)
                 throw new Exception("DualSense combination or preview alignment regressed");
             if (width == 1200 && Environment.GetCommandLineArgs().Contains("--capture-layout"))
                 await Capture(root, $"test-dualsense-{width}.png");
+            Set(new(ConnectionPhase.Connected,"已连接") { Output = GameOutputMode.Switch2Pro },
+                new(default, default, default, default, default, 2, 0, 0x1b, 80) { NintendoButtons = 0x1b0002 });
+            if (Reading("output") != "A + HOME + 截图 + GL + C" || Reading("outputName") != "Switch 2 Pro")
+                throw new Exception("Native readout lost Nintendo-only keys");
             Set(new(ConnectionPhase.WaitingForInput,"等待输入") { Output = GameOutputMode.DualSenseExperimental });
             if (Reading("physical") != "—" || Reading("output") != "—" || Reading("rate") != "—")
                 throw new Exception("Test retains stale input or cadence after an interruption");
@@ -310,11 +447,19 @@ internal static partial class Program
             await Inspect("overview", width, connect);
             Set(new(ConnectionPhase.Searching, "长按手柄顶部 SYNC，直到指示灯循环闪烁") { Output = GameOutputMode.Xbox });
             await Inspect("search", width, connect);
-            settings.PreferNativeHaptics = true;
+            settings.RequestedOutput = NS2Pro.App.Services.GameOutputMode.DualSenseExperimental;
             Set(new(ConnectionPhase.Error, "未找到 ViGEmBus 驱动", Remedy: ConnectionRemedy.Driver));
-            if (!Equals(connect.Content,"安装通用驱动")) throw new Exception("Missing driver does not offer installation");
+            var xboxRecovery = Field<Button>(live, "xboxRecovery");
+            if (!Equals(connect.Content, "检查 DualSense") || xboxRecovery.Visibility != Visibility.Visible ||
+                !Equals(xboxRecovery.Content, "安装 Xbox 驱动"))
+                throw new Exception("DualSense repair is not the primary action or the optional Xbox install is missing");
             await Inspect("driver", width, connect);
-            settings.PreferNativeHaptics = false;
+            if (xboxRecovery.TransformToVisual(scroll).TransformPoint(default).X + xboxRecovery.ActualWidth > scroll.ActualWidth)
+                throw new Exception($"Backup driver action clips at {width}");
+            settings.RequestedOutput = NS2Pro.App.Services.GameOutputMode.Xbox;
+            Set(new(ConnectionPhase.Error, "未找到 ViGEmBus 驱动", Remedy: ConnectionRemedy.Driver));
+            if (!Equals(connect.Content, "安装 Xbox 驱动") || xboxRecovery.Visibility == Visibility.Visible)
+                throw new Exception("Xbox-only recovery retained DualSense options");
             Field<InputPerformance>(controller, "performance").RecordForward(Stopwatch.GetTimestamp() - Stopwatch.Frequency / 2000);
             Set(new(ConnectionPhase.Connected, "已连接", "02:00:00:00:12:34", 66.7, 133) { Output = GameOutputMode.Xbox },
                 new(new XboxReport { Buttons = 0x1000 }, default, default, default, default, 2, 0, 0, 80));

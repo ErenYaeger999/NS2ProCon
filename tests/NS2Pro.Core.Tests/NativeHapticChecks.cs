@@ -52,7 +52,7 @@ internal static class NativeHapticChecks
 
         var a = new XboxReport { Buttons = 0x1000 };
         var b = new XboxReport { Buttons = 0x2000 };
-        var buffered = new DualSenseInputBuffer();
+        var buffered = new ViiperInputBuffer();
         long tick = Stopwatch.Frequency;
         buffered.Update(a, 1, tick);
         buffered.Update(default, 2, tick);
@@ -61,14 +61,14 @@ internal static class NativeHapticChecks
         for (int i = 0; i < 50; i++) buffered.Update(i % 2 == 0 ? a : b, i + 1, tick);
         int retained = 0;
         while (buffered.HasPending) { buffered.Take(tick); retained++; }
-        Check(retained == DualSenseInputBuffer.Capacity && buffered.Take(tick).Report.Buttons == b.Buttons &&
+        Check(retained == ViiperInputBuffer.Capacity && buffered.Take(tick).Report.Buttons == b.Buttons &&
             buffered.Discarded == 2 + 50 - retained,
             "overflow retains only a bounded recent history and settles on the live state");
         buffered.Update(a, 51, tick);
         buffered.Update(new() { Buttons = a.Buttons, LeftY = 999 }, 52, tick);
         Check(buffered.Take(tick).Report.LeftY == 999 && !buffered.HasPending, "held keys coalesce and use the latest axes");
 
-        var burst = new DualSenseInputBuffer();
+        var burst = new ViiperInputBuffer();
         XboxReport[] chord = [a, default, a, new() { Buttons = 0x1001, LeftTrigger = 255 },
             new() { Buttons = 0x1001, RightTrigger = 255 }, default];
         foreach (var state in chord) burst.Update(state, tick, tick);
@@ -265,7 +265,7 @@ internal static class NativeHapticChecks
     private static async Task CheckLowLatencyAsync(Action<bool, string> check)
     {
         long tick = Stopwatch.Frequency;
-        var buffer = new DualSenseInputBuffer();
+        var buffer = new ViiperInputBuffer();
         var axes = new XboxReport { LeftX = 1234, RightY = 5678 };
         var moving = new MotionState(new(7, 0, 0), new(0, 1, 0), tick);
         check(buffer.Update(axes, tick, tick) && !buffer.HasPending && buffer.UpdateMotion(moving, tick),

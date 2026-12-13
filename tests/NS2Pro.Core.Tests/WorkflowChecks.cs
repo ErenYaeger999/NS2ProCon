@@ -16,7 +16,7 @@ internal static class WorkflowChecks
         platform = common = enhanced = 0;
         Check(await ConnectionPreparation.RunAsync(true, Platform, Enhanced, Common, default) && platform == 1 && enhanced == 1 && common == 0,
             "enhanced connection prepares once and never requires ViGEmBus");
-        var preferences = new NS2Pro.App.Services.AppSettings { PreferNativeHaptics = true };
+        var preferences = new NS2Pro.App.Services.AppSettings { RequestedOutput = NS2Pro.App.Services.GameOutputMode.DualSenseExperimental };
         string before = System.Text.Json.JsonSerializer.Serialize(preferences);
         bool effective = await ConnectionPreparation.RunAsync(true, Platform, ct => Task.FromResult(false), Common, default);
         Check(!effective && before == System.Text.Json.JsonSerializer.Serialize(preferences) && preferences.RequestedOutput == NS2Pro.App.Services.GameOutputMode.DualSenseExperimental,

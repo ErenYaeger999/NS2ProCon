@@ -27,6 +27,8 @@ internal sealed class TrayIcon : IDisposable
     private readonly Action show, exit, connect, disconnect;
     private readonly uint taskbarCreated;
     private ConnectionInfo connection = new(ConnectionPhase.Idle, "");
+    private string primaryAction = "连接手柄";
+    private bool requiresSetup;
     private string tip = App.WindowTitle + " · 未连接 · 右键连接手柄";
     private bool disposed;
     public TrayIcon(IntPtr window, Action show, Action exit, Action connect, Action disconnect)
@@ -59,18 +61,23 @@ internal sealed class TrayIcon : IDisposable
         _ = Shell_NotifyIcon(4, ref data);
         return true;
     }
-    public void Update(ConnectionInfo next)
+    public void Update(ConnectionPresentation view)
     {
-        if (disposed || connection.Phase == next.Phase && connection.Remedy == next.Remedy && connection.Output == next.Output) return;
-        connection = next;
+        var next = view.Info;
         var phase = next.Phase;
+        if (disposed || connection.Phase == phase && connection.Output == next.Output && primaryAction == view.PrimaryAction &&
+            requiresSetup == view.RequiresSetup) return;
+        connection = next;
+        primaryAction = view.PrimaryAction;
+        requiresSetup = view.RequiresSetup;
         string state = phase switch {
-            ConnectionPhase.Connected => next.Output == GameOutputMode.DualSenseExperimental ? "已连接 · DualSense" : "已连接 · Xbox",
+            ConnectionPhase.Connected => "已连接 · " + (next.Output ?? GameOutputMode.Xbox).Name(),
             ConnectionPhase.WaitingForInput => "蓝牙已连接 · 等待手柄输入",
             ConnectionPhase.Searching => "请长按手柄顶部充电口旁的小键",
             ConnectionPhase.Preparing or ConnectionPhase.Connecting => "正在连接手柄",
             ConnectionPhase.Stopping => "正在断开",
-            ConnectionPhase.Error => "连接未完成 · 右键" + next.ActionText,
+            ConnectionPhase.Error => "连接未完成 · 右键" + primaryAction,
+            _ when requiresSetup => "未连接 · 右键" + primaryAction,
             _ => "未连接 · 右键连接手柄"
         };
         tip = App.WindowTitle + " · " + state;
@@ -93,9 +100,9 @@ internal sealed class TrayIcon : IDisposable
                 uint command;
                 try {
                     AppendMenu(menu, 0, 1, "打开 " + AppIdentity.DisplayName);
-                    var state = connection; var phase = state.Phase;
-                    bool active = state.CanStop;
-                    string label = phase == ConnectionPhase.Idle ? "连接手柄（长按顶部充电口旁的小键）" : state.ActionText;
+                    var phase = connection.Phase;
+                    bool active = connection.CanStop;
+                    string label = phase == ConnectionPhase.Idle && !requiresSetup ? "连接手柄（长按顶部充电口旁的小键）" : primaryAction;
                     AppendMenu(menu, AppSettings.IsPreview || phase == ConnectionPhase.Stopping ? 1u : 0u, active ? 4u : 3u, label);
                     AppendMenu(menu, 0x800, 0, "");
                     AppendMenu(menu, 0, 2, "断开并退出");

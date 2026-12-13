@@ -36,15 +36,16 @@ public sealed class EnhancementService(Func<int, CancellationToken, Task> valida
         try {
             operation = CancellationTokenSource.CreateLinkedTokenSource(caller.Token);
             token = operation.Token;
-            Set(EnhancementPhase.Checking, "正在检查增强环境…");
+            var mode = settings.RequestedOutput;
+            Set(EnhancementPhase.Checking, $"正在检查 {mode.Name()} 所需组件…");
             if (!settings.ManageHapticBackend) {
                 try { await ViiperGamepad.ProbeAsync(settings.ViiperPort, token); }
                 catch (IOException error) {
                     Set(EnhancementPhase.Error, "其他软件的后端未启动。可改用本应用自动管理。", detail:
                         $"当前设置仅连接本机端口 {settings.ViiperPort}，不会启动后端。安装组件或重启电脑不会改变此设置。" + error.Message);
-                    AppLog.Write("warn", "外部增强后端不可用：" + error.Message); return false;
+                    AppLog.Write("warn", "外部 VIIPER 后端不可用：" + error.Message); return false;
                 }
-                return await CompletePreparationAsync(settings.ViiperPort, install, verifyAgain, token);
+                return await CompletePreparationAsync(settings.ViiperPort, install, verifyAgain, token, mode);
             }
             Directory.CreateDirectory(Root);
             if (RebootRequirement.IsPending(RestartMarker)) { Set(EnhancementPhase.RestartRequired, "组件已安装，请先重启电脑，再重新检测。"); return false; }
@@ -58,7 +59,7 @@ public sealed class EnhancementService(Func<int, CancellationToken, Task> valida
                     driverReady = cliVersion.Trim() == EnhancementComponents.DriverVersion && !HasAbiFailure(ports);
                     driverDetail = $"USBIP 版本：{cliVersion.Trim()}\n{ports.Trim()}";
                 } catch (Exception error) when (error is not OperationCanceledException) {
-                    driverDetail = error.Message; AppLog.Write("warn", "增强驱动检查未通过：" + error.Message);
+                    driverDetail = error.Message; AppLog.Write("warn", "USBIP 驱动检查未通过：" + error.Message);
                 }
             }
             bool filesReady = await EnhancementComponents.IsBackendReadyAsync(Path.GetDirectoryName(BackendPath)!, token);
@@ -73,42 +74,42 @@ public sealed class EnhancementService(Func<int, CancellationToken, Task> valida
                 string cache = Path.Combine(Root, "Downloads");
                 if (!filesReady) {
                     ResetOwned();
-                    var progress = new DownloadProgress(p => Set(EnhancementPhase.Downloading, "正在下载触觉后端…", p));
+                    var progress = new DownloadProgress(p => Set(EnhancementPhase.Downloading, "正在下载 VIIPER 后端…", p));
                     string zip = await EnhancementComponents.DownloadAsync(EnhancementComponents.Backend, cache, progress, token);
-                    Set(EnhancementPhase.Downloading, "正在校验并部署触觉后端…", 1);
+                    Set(EnhancementPhase.Downloading, "正在校验并部署 VIIPER 后端…", 1);
                     await EnhancementComponents.DeployBackendAsync(zip, ComponentRoot, token);
                 }
                 if (!driverReady) {
-                    var progress = new DownloadProgress(p => Set(EnhancementPhase.Downloading, "正在下载官方增强驱动…", p));
+                    var progress = new DownloadProgress(p => Set(EnhancementPhase.Downloading, "正在下载官方 USBIP 驱动…", p));
                     string installer = await EnhancementComponents.DownloadAsync(EnhancementComponents.Driver, cache, progress, token);
                     token.ThrowIfCancellationRequested();
-                    Set(EnhancementPhase.InstallingDriver, "请确认 Windows 管理员提示，正在安装增强驱动…");
+                    Set(EnhancementPhase.InstallingDriver, "请确认 Windows 管理员提示，正在安装 USBIP 驱动…");
                     using var process = Process.Start(new ProcessStartInfo(installer,
                         $"/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /RESTARTEXITCODE=3010 /TYPE=compact /COMPONENTS=\"main,client\" /TASKS=\"vcredist\" /DIR=\"{Path.GetDirectoryName(DriverExe)}\" /LOG=\"{Path.Combine(Root, "driver-install.log")}\"") {
                         UseShellExecute = true, Verb = "runas", WindowStyle = ProcessWindowStyle.Hidden,
                         WorkingDirectory = Path.GetDirectoryName(installer)!, ErrorDialog = false
-                    }) ?? throw new IOException("无法启动官方增强驱动安装器");
+                    }) ?? throw new IOException("无法启动官方 USBIP 驱动安装器");
                     // Do not cancel or kill a shared driver installer after it has started.
                     await process.WaitForExitAsync();
                     if (process.ExitCode is not (0 or 3010 or 1641)) throw new IOException($"官方驱动安装未完成（{process.ExitCode}），可重试或查看详情。");
                     RebootRequirement.Mark(RestartMarker);
-                    Set(EnhancementPhase.RestartRequired, "组件已安装，请保存工作并重启电脑。重启后选择增强模式即可继续。"); return false;
+                    Set(EnhancementPhase.RestartRequired, "组件已安装，请保存工作并重启电脑。重启后重新检测即可继续。"); return false;
                 }
             }
             token.ThrowIfCancellationRequested();
             await StartOwnedAsync(token);
-            return await CompletePreparationAsync(EnhancementComponents.ApiPort, install, verifyAgain, token);
+            return await CompletePreparationAsync(EnhancementComponents.ApiPort, install, verifyAgain, token, mode);
         } catch (OperationCanceledException) when (!token.IsCancellationRequested) {
             ResetOwned();
-            Set(EnhancementPhase.Error, "增强环境准备超时，请检查网络或稍后重试。", detail: "下载或环境检测超时；已下载且通过校验的组件会继续复用。"); return false;
+            Set(EnhancementPhase.Error, "检测输出组件超时，请检查网络或稍后重试。", detail: "下载或环境检测超时；已下载且通过校验的组件会继续复用。"); return false;
         } catch (OperationCanceledException) {
             ResetOwned();
             Set(EnhancementPhase.Cancelled, "已取消。重新检测后可继续，已完成的组件会保留。"); return false;
         } catch (Win32Exception error) when (error.NativeErrorCode == 1223) {
-            Set(EnhancementPhase.Cancelled, "已取消管理员授权，通用模式仍可使用。"); return false;
+            Set(EnhancementPhase.Cancelled, "已取消驱动安装。可重新检测，或改用 Xbox 360。"); return false;
         } catch (Exception error) {
             ResetOwned();
-            Set(EnhancementPhase.Error, "增强环境准备未完成，可重试或使用通用模式。", detail: error.Message);
+            Set(EnhancementPhase.Error, "输出组件未就绪，请查看详情后重试。", detail: error.Message);
             AppLog.Write("warn", "增强环境：" + error.Message); return false;
         } finally {
             if (settings.ManageHapticBackend && RebootRequirement.LastWarning(RestartMarker) is { } warning) {
@@ -120,26 +121,42 @@ public sealed class EnhancementService(Func<int, CancellationToken, Task> valida
 
     // Only an explicit test or installation should plug in a temporary USB audio device.
     // For normal connections the physical session verifies its own output before forwarding.
-    internal async Task<bool> CompletePreparationAsync(int port, bool install, bool verifyAgain, CancellationToken token)
+    internal async Task<bool> CompletePreparationAsync(int port, bool install, bool verifyAgain, CancellationToken token,
+        GameOutputMode mode = GameOutputMode.DualSenseExperimental)
     {
         token.ThrowIfCancellationRequested();
+        if (mode == GameOutputMode.Switch2Pro) {
+            if (install || verifyAgain) {
+                Set(EnhancementPhase.Validating, "正在验证虚拟 Switch 2 Pro…");
+                await using var test = await HapticEnvironmentProbe.OpenNintendoAsync(port, token);
+                token.ThrowIfCancellationRequested();
+                Set(EnhancementPhase.Ready, "虚拟 Switch 2 Pro 已通过检测，可连接手柄。");
+            } else Set(EnhancementPhase.Ready, "VIIPER 已就绪，连接时将验证虚拟 Switch 2 Pro。");
+            return true;
+        }
         if (install || verifyAgain) {
             Set(EnhancementPhase.Validating, "正在验证虚拟手柄与触觉音频通道…");
             await validateHost(port, token);
             token.ThrowIfCancellationRequested();
             Set(EnhancementPhase.Ready, "虚拟手柄与触觉音频已通过检测，可连接手柄。");
         } else {
-            Set(EnhancementPhase.Ready, "增强后端已就绪，连接手柄时会验证触觉音频。");
+            Set(EnhancementPhase.Ready, "VIIPER 已就绪，连接时将验证 DualSense 和触觉音频。");
         }
         return true;
     }
 
-    internal async Task<GameOutputSession> OpenForConnectionAsync(int port, CancellationToken token)
+    internal async Task<GameOutputSession> OpenForConnectionAsync(int port, CancellationToken token, GameOutputMode mode)
     {
         using var caller = CancellationTokenSource.CreateLinkedTokenSource(token, lifetime.Token);
         await gate.WaitAsync(caller.Token);
         var prepared = status;
         try {
+            if (mode == GameOutputMode.Switch2Pro) {
+                Set(EnhancementPhase.Validating, "正在验证虚拟 Switch 2 Pro…");
+                var nintendo = await HapticEnvironmentProbe.OpenNintendoAsync(port, caller.Token);
+                Set(EnhancementPhase.Ready, "虚拟 Switch 2 Pro 已通过检测。");
+                return nintendo;
+            }
             Set(EnhancementPhase.Validating, "正在验证本次连接的虚拟手柄与触觉音频…");
             var session = await HapticEnvironmentProbe.OpenVerifiedAsync(port, caller.Token);
             Set(EnhancementPhase.Ready, "虚拟手柄与触觉音频已通过检测。");
@@ -151,7 +168,7 @@ public sealed class EnhancementService(Func<int, CancellationToken, Task> valida
         } catch (Exception error) {
             ResetOwned();
             string detail = error is OperationCanceledException or TimeoutException ? "虚拟手柄初始化超时。" : error.Message;
-            Set(EnhancementPhase.Error, "增强输出验证未完成，可重新检测或使用通用模式。", detail: detail);
+            Set(EnhancementPhase.Error, $"{mode.Name()} 验证未完成，请重新检测或选择 Xbox 360。", detail: detail);
             AppLog.Write("warn", "增强输出验证失败：" + detail);
             throw;
         } finally { gate.Release(); }
@@ -161,13 +178,13 @@ public sealed class EnhancementService(Func<int, CancellationToken, Task> valida
     {
         if (backend is not null && !backend.Process.HasExited) { await ViiperGamepad.ProbeAsync(EnhancementComponents.ApiPort, token); return; }
         ResetOwned();
-        if (!await EnhancementComponents.HashMatchesAsync(BackendPath, EnhancementComponents.BackendExeHash, token)) throw new IOException("增强程序校验失败，请重新安装组件。");
+        if (!await EnhancementComponents.HashMatchesAsync(BackendPath, EnhancementComponents.BackendExeHash, token)) throw new IOException("VIIPER 校验失败，请重新安装组件。");
         foreach (int port in new[] { EnhancementComponents.ApiPort, EnhancementComponents.UsbPort }) {
             var listener = new TcpListener(IPAddress.Loopback, port);
-            try { listener.Start(); } catch (SocketException) { throw new IOException("增强组件专用端口被占用。请关闭占用该端口的软件后重试，或使用高级选项中的已有后端。"); }
+            try { listener.Start(); } catch (SocketException) { throw new IOException("VIIPER 专用端口被占用。请关闭占用该端口的软件后重试，或使用高级选项中的已有后端。"); }
             finally { listener.Stop(); }
         }
-        Set(EnhancementPhase.Starting, "正在启动触觉后端…");
+        Set(EnhancementPhase.Starting, "正在启动 VIIPER 后端…");
         string privateDirectory = Path.Combine(Root, "Private");
         string password = BackendAccess.CreatePrivateKey(privateDirectory);
         string config = Path.Combine(Root, "server.json"); File.WriteAllText(config, "{}");
@@ -182,15 +199,15 @@ public sealed class EnhancementService(Func<int, CancellationToken, Task> valida
         var clock = Stopwatch.StartNew();
         while (clock.Elapsed < TimeSpan.FromSeconds(25)) {
             token.ThrowIfCancellationRequested();
-            if (backend.Process.HasExited) throw new IOException($"增强后端启动失败（{backend.Process.ExitCode}）。请重新检测驱动；安装过驱动后需重启电脑。");
+            if (backend.Process.HasExited) throw new IOException($"VIIPER 后端启动失败（{backend.Process.ExitCode}）。请重新检测驱动；安装过驱动后需重启电脑。");
             try {
                 string identity = await ViiperGamepad.ProbeAsync(EnhancementComponents.ApiPort, token);
-                if (!identity.Contains(EnhancementComponents.BackendVersion, StringComparison.Ordinal)) throw new IOException("增强后端版本不匹配");
+                if (!identity.Contains(EnhancementComponents.BackendVersion, StringComparison.Ordinal)) throw new IOException("VIIPER 后端版本不匹配");
                 BackendAccess.RequireListener(EnhancementComponents.UsbPort, backend.Process.Id);
                 return;
             } catch (IOException) { await Task.Delay(200, token); }
         }
-        throw new TimeoutException("增强后端启动超时，请重试；如刚安装驱动，请先重启电脑。");
+        throw new TimeoutException("VIIPER 后端启动超时，请重试；如刚安装驱动，请先重启电脑。");
     }
 
     private static string? ReadInstalledDriverVersion()
@@ -209,10 +226,15 @@ public sealed class EnhancementService(Func<int, CancellationToken, Task> valida
         finally { foreach (var process in processes) process.Dispose(); }
     }
     private void ResetOwned() { if (backend is not null) BackendAccess.Clear(); backend?.Dispose(); backend = null; }
-    public async Task StopOwnedAsync()
+    public Task StopOwnedAsync() => ResetSelectionAsync(keepBackend: false);
+
+    internal async Task ResetSelectionAsync(bool keepBackend)
     {
         await gate.WaitAsync();
-        try { ResetOwned(); Set(EnhancementPhase.Unchecked, "先检测已有组件，缺少时再提示安装。"); }
+        try {
+            if (!keepBackend) ResetOwned();
+            Set(EnhancementPhase.Unchecked, "先检测已有组件，缺少时再提示安装。");
+        }
         finally { gate.Release(); }
     }
     public async Task WaitForIdleAsync() { await gate.WaitAsync(); gate.Release(); }
@@ -220,7 +242,7 @@ public sealed class EnhancementService(Func<int, CancellationToken, Task> valida
     private static async Task<string> RunReadOnlyAsync(string file, string argument, CancellationToken token)
     {
         using var process = Process.Start(new ProcessStartInfo(file, argument) { UseShellExecute = false, CreateNoWindow = true,
-            WindowStyle = ProcessWindowStyle.Hidden, RedirectStandardOutput = true, RedirectStandardError = true }) ?? throw new IOException("无法检查增强驱动");
+            WindowStyle = ProcessWindowStyle.Hidden, RedirectStandardOutput = true, RedirectStandardError = true }) ?? throw new IOException("无法检查 USBIP 驱动");
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token); timeout.CancelAfter(TimeSpan.FromSeconds(10));
         var output = process.StandardOutput.ReadToEndAsync(timeout.Token); var errors = process.StandardError.ReadToEndAsync(timeout.Token);
         try { await process.WaitForExitAsync(timeout.Token); await Task.WhenAll(output, errors); }

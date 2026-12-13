@@ -9,7 +9,7 @@ namespace NS2Pro.App.Services;
 public sealed partial class ControllerService
 {
     private Task<GameOutputSession> OpenEnhancedOutputAsync(CancellationToken token) =>
-        enhancement.OpenForConnectionAsync(EnhancementService.Port(settings), token);
+        enhancement.OpenForConnectionAsync(EnhancementService.Port(settings), token, activeOutputMode);
 
     /// <summary>All state and resource lifetimes below belong to a single physical connection.</summary>
     private sealed class PhysicalConnection(ControllerService owner, AppSettings settings, InputStreamSession physical,
@@ -86,6 +86,8 @@ public sealed partial class ControllerService
             var factory = new GameOutputFactory(() => new VirtualGamepad(), owner.OpenEnhancedOutputAsync);
             if (owner.activeOutputMode == GameOutputMode.DualSenseExperimental)
                 owner.Publish(ConnectionPhase.Connecting, "正在验证虚拟手柄与触觉音频…", mac);
+            else if (owner.activeOutputMode == GameOutputMode.Switch2Pro)
+                owner.Publish(ConnectionPhase.Connecting, "正在验证虚拟 Switch 2 Pro…", mac);
             await using var session = await factory.OpenAsync(owner.activeOutputMode, PrerequisiteService.CheckCommonDriverAsync, token);
             token.ThrowIfCancellationRequested();
             if (owner.activeOutputMode != session.Mode) {
@@ -99,7 +101,7 @@ public sealed partial class ControllerService
             var output = session.Output;
             owner.performance.Reset();
             output.InputForwarded += owner.performance.RecordForward;
-            if (enhanced && settings.DualSenseMotionEnabled) {
+            if (settings.MotionEnabled(session.Mode)) {
                 var saved = settings.MotionCalibration;
                 owner.motion = motion = new(saved?.Address == mac ? saved.Bias : null);
             }
@@ -123,7 +125,7 @@ public sealed partial class ControllerService
                 owner.batteryIsSnapshot = false;
                 owner.batteryUnavailable = true;
                 await using var pump = new ControllerInputPump(physical, output, rumble, motion, owner.performance, settings,
-                    calibration, PublishInput, RememberConnection);
+                    calibration, PublishInput, RememberConnection, mode: session.Mode);
                 owner.inputPump = pump;
                 await RunInputAsync(pump, reportCharacteristic, motionInput, command, response, preference);
             } finally {
