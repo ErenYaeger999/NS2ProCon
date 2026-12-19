@@ -1,0 +1,16 @@
+[package]
+name = "ns2pro-core"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82"
+license = "MIT"
+publish = false
+description = "Transport-independent Switch 2 Pro controller protocol and signal processing"
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[profile.release]
+panic = "abort"
+strip = "symbols"
+lto = "thin"

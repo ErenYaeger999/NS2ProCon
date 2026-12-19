@@ -1,4 +1,15 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <RustTarget>$(MSBuildProjectDirectory)\obj\rust\$(Configuration)\$(RuntimeIdentifier)-native</RustTarget>
+  </PropertyGroup>
   <ItemGroup><PackageReference Include="NaCl.Core" Version="2.2.0" /></ItemGroup>
+  <ItemGroup>
+    <None Include="$(RustTarget)\ns2pro_core.dll" Link="ns2pro_core.dll"
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <Target Name="BuildRustCore" BeforeTargets="PrepareForBuild" Condition="'$(DesignTimeBuild)' != 'true'">
+    <Exec Command="powershell.exe -NoProfile -NonInteractive -File &quot;$(MSBuildProjectDirectory)\..\..\scripts\build-rust-core.ps1&quot; -TargetDirectory &quot;$(RustTarget)&quot;" />
+  </Target>
 </Project>

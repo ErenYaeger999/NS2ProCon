@@ -1,3 +1,4 @@
+using NS2Pro.Core;
 using Windows.Devices.Bluetooth;
 using Windows.Foundation.Metadata;
 
@@ -20,8 +21,8 @@ public sealed partial class ControllerService
         } catch (Exception) { return false; }
     }
 
-    private ConnectionPreference OpenPreference(BluetoothLEDevice device, CancellationToken token) =>
-        new(settings.HighReportRate, HighRateSupported, highRateInterrupted,
+    private ConnectionPreference OpenPreference(BluetoothLEDevice device, CancellationToken token, ControllerGrip grip) =>
+        new(settings.HighReportRate && grip != ControllerGrip.JoyPair, HighRateSupported, highRateInterrupted,
             fast => HighRateSupported ? RequestInterval(device, fast) : null,
             () => device.GetConnectionParameters().ConnectionInterval, token,
             message => AppLog.Write("info", "蓝牙回报率 · " + message));

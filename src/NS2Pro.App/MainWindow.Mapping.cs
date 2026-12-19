@@ -20,7 +20,7 @@ public sealed partial class MainWindow
     {
         title.Text = "按键映射"; subtitle.Text = "布局只调整按键对应关系。游戏中的提示图标由游戏决定。";
         var heading = Text("", 17, true);
-        var chooseDevice = new HyperlinkButton { Content = "选择手柄类型", Padding = new(0) };
+        var chooseDevice = new HyperlinkButton { Content = "选择游戏输出", Padding = new(0) };
         chooseDevice.Click += (_, _) => OpenOutputSettings();
         page.Children.Add(ConnectionRow(heading, chooseDevice));
         var presets = Columns(LayoutCard(ButtonLayout.Labels), LayoutCard(ButtonLayout.Positions), 1, 1);
@@ -29,7 +29,7 @@ public sealed partial class MainWindow
             HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch };
         var nativeLayout = Card(ConnectionRow(new StackPanel { Spacing = 7, VerticalAlignment = VerticalAlignment.Center, Children = {
             Text("按键与手柄标识一致", 16, true),
-            Text("保留 HOME、截图、C 和未绑定的背键。可用功能取决于游戏或模拟器对二代 Pro 的支持。", 13, false, AppPalette.Muted)
+            Text("保留 HOME、截图和 C 键。可用功能取决于游戏或模拟器对二代 Pro 的支持。", 13, false, AppPalette.Muted)
         } }, ButtonDiamond(GameOutputMode.Switch2Pro, ButtonLayout.Labels)), 18);
         var controls = live;
         controls.renderLayout = mode => {
@@ -60,6 +60,8 @@ public sealed partial class MainWindow
         };
         page.Children.Add(presets);
         page.Children.Add(nativeLayout);
+        live.pairHint = Card(Text("Joy-Con 2 左右合并为一只手柄。左侧控制方向键和左摇杆，右侧控制 ABXY 和右摇杆。两侧的 SL、SR 分别对应 L、R。", 14), 18);
+        page.Children.Add(live.pairHint);
         rearEditor = new(this);
         page.Children.Add(rearEditor.View);
         var deadzone = new StackPanel { Spacing = 10, Children = { Text("摇杆死区", 17, true), Text("松开摇杆观察中心偏移。调整时比较原始幅度与游戏收到的输出幅度。", 12, false, AppPalette.Muted) } };

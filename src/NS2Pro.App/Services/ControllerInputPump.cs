@@ -17,6 +17,8 @@ internal sealed class ControllerInputPump : IAsyncDisposable
     private readonly InputPerformance performance;
     private readonly AppSettings settings;
     private readonly StickCalibration[] calibration;
+    private readonly JoyConSession? joy;
+    internal (int? Left, int? Right) Batteries { get { lock (gate) return (joy?.LeftBattery, joy?.RightBattery); } }
     private readonly Action<ControllerInput?, bool, bool> publish;
     private readonly Action remember;
     private readonly Func<long> timestamp;
@@ -35,8 +37,10 @@ internal sealed class ControllerInputPump : IAsyncDisposable
 
     public ControllerInputPump(InputStreamSession physical, IGameOutput output, HapticSession? rumble,
         MotionSession? motion, InputPerformance performance, AppSettings settings, StickCalibration[] calibration,
-        Action<ControllerInput?, bool, bool> publish, Action remember, Func<long>? timestamp = null, GameOutputMode? mode = null)
+        Action<ControllerInput?, bool, bool> publish, Action remember, Func<long>? timestamp = null, GameOutputMode? mode = null,
+        ControllerGrip grip = ControllerGrip.Pro)
     {
+        if (grip != ControllerGrip.Pro) joy = new JoyConSession(calibration[0], calibration[1]);
         this.mode = mode ?? settings.RequestedOutput;
         this.physical = physical; this.output = output; this.rumble = rumble; this.motion = motion;
         this.performance = performance; this.settings = settings; this.calibration = calibration;
@@ -50,7 +54,7 @@ internal sealed class ControllerInputPump : IAsyncDisposable
     }
 
     public bool Receiving {
-        get { lock (gate) return current is not null && physical.Receiving; }
+        get { lock (gate) return current is not null && physical.Receiving && (joy is null || joy.Ready(timestamp())); }
     }
 
     public string Summary => $"R={seenRight:X2} L={seenLeft:X2} Extra={seenExtra:X2} · 摇杆最大行程 {leftTravel:P0}/{rightTravel:P0}";
@@ -58,7 +62,7 @@ internal sealed class ControllerInputPump : IAsyncDisposable
     internal RearButtonCapture? BeginRearButtonCapture()
     {
         lock (gate) {
-            if (capture is not null || !Receiving) return null;
+            if (joy is not null || capture is not null || !Receiving) return null;
             ResetOutput();
             if (!physical.IsOpen) return null;
             rumble?.SetInputAvailable(false);
@@ -90,12 +94,30 @@ internal sealed class ControllerInputPump : IAsyncDisposable
     {
         lock (gate) {
             if (!physical.Accepts(InputReportSource.Native)) return;
+            if (joy is not null) { ReceiveJoy(joy.PrimaryReport, packet, at); return; }
             var input = settings.GetInputSettings(mode);
             var decoded = ControllerProtocol.Decode(packet, calibration[0], calibration[1], input.Layout, input.Deadzone, input.Rear);
             if (!physical.Record(InputReportSource.Native, at)) return;
             powerInfo = packet[1];
             Forward(decoded, at);
         }
+    }
+
+    public void ReceiveCompanion(byte[] packet, long at)
+    {
+        lock (gate) {
+            // The left half stays on 0x07 even if the right half switched to FD2.
+            if (joy is not null && physical.Accepts(physical.Source)) ReceiveJoy(7, packet, at);
+        }
+    }
+
+    private bool ReceiveJoy(byte report, byte[] packet, long at)
+    {
+        if (!physical.CanBuffer(at)) return false;
+        var input = settings.GetInputSettings(mode);
+        var decoded = joy!.Submit(report, packet, at, input.Layout, input.Deadzone);
+        if (decoded is null || !physical.Record(physical.Source, at)) return false;
+        return Forward(decoded, at, report == 5 ? packet : null);
     }
 
     // FD2 can carry motion only, or both motion and buttons. Validate sequence
@@ -105,6 +127,7 @@ internal sealed class ControllerInputPump : IAsyncDisposable
         lock (gate) {
             if (!physical.AcceptCommonReport(packet, at)) return false;
             if (physical.Source == InputReportSource.Common) {
+                if (joy is not null) return ReceiveJoy(5, packet, at);
                 var input = settings.GetInputSettings(mode);
                 var decoded = ControllerProtocol.DecodeCommon(packet, calibration[0], calibration[1], input.Layout,
                     input.Deadzone, powerInfo.GetValueOrDefault(), input.Rear);
@@ -150,7 +173,7 @@ internal sealed class ControllerInputPump : IAsyncDisposable
         static double Length(Stick value) => Math.Sqrt(value.X * value.X + value.Y * value.Y);
         leftTravel = Math.Max(leftTravel, Length(decoded.UnfilteredLeft));
         rightTravel = Math.Max(rightTravel, Length(decoded.UnfilteredRight));
-        publish(decoded, powerInfo is null, physical.Source == InputReportSource.Common);
+        publish(decoded, joy is null ? powerInfo is null : !joy.PowerKnown, physical.Source == InputReportSource.Common);
         firstInput ??= Task.Run(remember);
         return sampled;
     }
@@ -200,6 +223,7 @@ internal sealed class ControllerInputPump : IAsyncDisposable
     {
         FinishCapture(RearButtonTarget.None);
         current = recentPress = null;
+        joy?.Reset();
         publish(null, powerInfo is null, physical.Source == InputReportSource.Common);
         rumble?.SetInputAvailable(false);
         motion?.Clear("等待按键输入恢复后重新接收体感…");

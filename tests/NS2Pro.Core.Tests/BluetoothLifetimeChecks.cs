@@ -227,7 +227,81 @@ internal static class BluetoothLifetimeChecks
                 "expired-session UI explains retry instead of exposing an English disposed-object message");
         }
         await CheckInputPumpAsync(Check);
+        await CheckJoyPairAsync(Check);
         return passed;
+    }
+
+    private static async Task CheckJoyPairAsync(Action<bool, string> check)
+    {
+        check(ControllerProtocol.CoreAbi == 2, "managed bindings match the Rust ABI");
+        check(ControllerProtocol.CalibrationSlots(false) == (0x1fc042u, 0x130a8u) &&
+            ControllerProtocol.CalibrationSlots(true) == (0x1fc062u, 0x130e8u), "user and factory calibration slots");
+        var data = Convert.FromHexString("0100037E0567200001000000000000000F00000000000000");
+        foreach (var model in new[] { ControllerModel.JoyLeft, ControllerModel.JoyRight, ControllerModel.Pro }) {
+            data[5] = (byte)model;
+            data[10] = 0;
+            var actual = ControllerProtocol.DiscoveryModel(data);
+            check(actual == model && ControllerGrip.JoyPair.Accepts(actual) == (model != ControllerModel.Pro)
+                && ControllerGrip.Pro.Accepts(actual) == (model == ControllerModel.Pro), "discovery separates Pro and both halves");
+            data[10] = 1;
+            check(ControllerProtocol.DiscoveryModel(data) == ControllerModel.Unknown, "never capture a console reconnect");
+        }
+        check(ControllerProtocol.DiscoveryModel([]) == ControllerModel.Unknown, "empty discovery data is harmless");
+        check(MotionProtocol.RestoreReportRequest(ControllerGrip.JoyPair)[8] == 8 &&
+            MotionProtocol.RestoreReportRequest(ControllerGrip.Pro)[8] == 9, "teardown restores the primary's own report");
+
+        var settings = AppSettings.FromJson("""{"Grip":1,"JoyLeftAddress":"ab:12:34:56:78:9a","JoyRightAddress":"bad"}""");
+        check(settings.Grip == ControllerGrip.JoyPair && settings.JoyLeftAddress == "AB:12:34:56:78:9A" &&
+            settings.JoyRightAddress.Length == 0 && AppSettings.FromJson("""{"Grip":97}""").Grip == ControllerGrip.Pro,
+            "pair configuration has independent safe defaults");
+        var center = new StickCalibration(new(2048, 2048), new(1024, 1024), new(1024, 1024));
+        long now = Stopwatch.Frequency * 10;
+        long Time() => Interlocked.Read(ref now);
+        long Advance(int ms = 10) => Interlocked.Add(ref now, Stopwatch.Frequency * ms / 1000);
+        using var physical = new InputStreamSession(timestamp: Time);
+        var output = new RecordingOutput();
+        var motion = new MotionSession(timestamp: Time, grip: ControllerGrip.JoyPair);
+        int remembered = 0;
+        await using var pump = new ControllerInputPump(physical, output, null, motion, new(), settings, [center, center],
+            (_,_,_) => { }, () => Interlocked.Increment(ref remembered), Time, grip: ControllerGrip.JoyPair);
+        byte[] left = [1, 0x20, 8, 1, 7, 0, 8, 128];
+        byte[] right = [1, 0x14, 2, 0x11, 7, 0, 8, 128];
+        pump.ReceiveNative(right, Advance());
+        check(!pump.Receiving && output.Buttons == 0 && remembered == 0, "a single half cannot start game input");
+        pump.ReceiveCompanion(left, Advance());
+        check(pump.Receiving && output.Buttons == 0x1001 && pump.Batteries == (80, 50) &&
+            pump.RecentPress?.NintendoButtons == 0x130802, "both physical inputs reach one gamepad with separate power");
+        check(pump.BeginRearButtonCapture() is null, "no Pro-only controls in pair mode");
+        await HapticChecks.Until(() => Volatile.Read(ref remembered) == 1);
+
+        pump.ReceiveNative(right, Advance(251));
+        await HapticChecks.Until(() => output.Buttons == 0);
+        check(!pump.Receiving && physical.Snapshot.Reports == 1, "one live half cannot sustain stale buttons or health");
+        pump.ReceiveCompanion(left, Advance());
+        check(!pump.Receiving, "both halves need fresh state after interruption");
+        pump.ReceiveNative(right, Advance());
+        check(pump.Receiving && output.Buttons == 0x1001, "pair can resume with fresh samples");
+        long old = Time();
+        pump.Pause();
+        Advance();
+        pump.SelectCommon(true);
+        pump.ReceiveCompanion(left, old);
+        var common = new byte[63];
+        common[4] = 8; common[14] = 8; common[15] = 128; common[53] = 16; common[55] = 64;
+        pump.ReceiveCommon(common, Advance());
+        check(!pump.Receiving && output.Buttons == 0, "a stale companion notification cannot populate a new FD2 epoch");
+        pump.ReceiveCompanion(left, Advance());
+        common[0]++;
+        check(pump.ReceiveCommon(common, Advance()) && output.Buttons == 0x1001 && output.Motion?.Gyroscope.X == 1000 &&
+            pump.Batteries == (80, 50), "FD2 supplies right controls and motion alongside live native left controls");
+        check(!pump.ReceiveCommon(common, Advance()), "FD2 duplicates are rejected before merging");
+        physical.End("disconnect", lost: true);
+        await HapticChecks.Until(() => output.Buttons == 0 && output.Motion is null);
+        pump.ReceiveCompanion(left, Advance());
+        check(!pump.Receiving && output.Buttons == 0 && remembered == 1, "late input cannot revive a closed pair");
+        var packet = HapticProtocol.EncodeBluetooth(new(new(.7,0), new(0,.3)), 0x17, 1);
+        check(JoyConSession.Rumble(packet, true).AsSpan(1).SequenceEqual(packet.AsSpan(1,16)) &&
+            JoyConSession.Rumble(packet, false).AsSpan(1).SequenceEqual(packet.AsSpan(17,16)), "two independent 17-byte writes");
     }
 
     private static async Task CheckInputPumpAsync(Action<bool, string> check)

@@ -158,7 +158,7 @@ internal sealed class BluetoothMotion : IAsyncDisposable
                 firstData.TrySetResult();
                 if (firstSample) {
                     firstSample = false;
-                    var value = MotionProtocol.Decode(packet)!;
+                    var value = MotionProtocol.Decode(packet, samples.Grip)!;
                     AppLog.Write("info", $"首份体感：{packet.Length} 字节 · 序号 {value.Sequence} · 时间戳 {value.DeviceTimestamp} · 加速度 {value.Acceleration} · 角速度 {value.Gyroscope}");
                 }
             } catch (Exception error) {
@@ -190,7 +190,7 @@ internal sealed class BluetoothMotion : IAsyncDisposable
             catch (Exception error) { AppLog.Write("warn", "体感关闭确认未完成：" + error.Message); }
         }
         if (CommonInputIsPrimary && CanWrite()) {
-            try { await WriteCommandAsync(MotionProtocol.SelectReportRequest(9), cleanup.Token); }
+            try { await WriteCommandAsync(MotionProtocol.RestoreReportRequest(samples.Grip), cleanup.Token); }
             catch (Exception error) { AppLog.Write("warn", "恢复默认报告的确认未完成：" + error.Message); }
         }
         try { response.ValueChanged -= Acknowledged; } catch (Exception) { }

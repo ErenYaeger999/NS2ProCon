@@ -7,6 +7,8 @@ $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
 $env:DOTNET_NOLOGO = '1'
 Push-Location $ns2Root
 try {
+    & (Join-Path $PSScriptRoot 'sync-rust-core.ps1') -Check
+    & (Join-Path $PSScriptRoot 'build-rust-core.ps1') -Test
     & $ns2Dotnet restore NS2Pro.sln -r win-x64 --locked-mode
     if ($LASTEXITCODE -ne 0) { throw 'Locked dependency restore failed' }
     & $ns2Dotnet run --project tests\NS2Pro.Core.Tests -c Release -r win-x64 --no-restore
@@ -18,7 +20,7 @@ try {
     }
     if ($LASTEXITCODE -ne 0) { throw 'Native app build failed' }
     if ($Publish) {
-        foreach ($ns2Required in @('NS2Pro.exe', 'NS2Pro.dll', 'NS2Pro.pri', 'LICENSE.txt', 'ViGEmClient.dll', 'NaCl.Core.dll', 'Assets\App.ico', 'Assets\App.png', 'Assets\App.svg', 'Licenses\ViGEmClient.txt', 'Licenses\vgamepad.txt', 'Licenses\NaCl.Core.txt')) {
+        foreach ($ns2Required in @('NS2Pro.exe', 'NS2Pro.dll', 'ns2pro_core.dll', 'NS2Pro.pri', 'LICENSE.txt', 'ViGEmClient.dll', 'NaCl.Core.dll', 'Assets\App.ico', 'Assets\App.png', 'Assets\App.svg', 'Licenses\ViGEmClient.txt', 'Licenses\vgamepad.txt', 'Licenses\NaCl.Core.txt')) {
             $ns2RequiredPath = Join-Path $OutputDirectory $ns2Required
             if (-not (Test-Path -LiteralPath $ns2RequiredPath)) { throw "Published file missing: $ns2Required" }
         }

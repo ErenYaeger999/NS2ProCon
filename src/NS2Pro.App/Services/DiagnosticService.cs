@@ -20,6 +20,7 @@ internal static class DiagnosticService
             .AppendLine($"采集时间：{DateTimeOffset.Now:O}")
             .AppendLine($"系统：{Environment.OSVersion} · {RuntimeInformation.OSArchitecture}")
             .AppendLine($"构建：{FileVersionInfo.GetVersionInfo(Environment.ProcessPath!).ProductVersion}")
+            .AppendLine($"连接设备：{settings.Grip.Name()} · Rust ABI {ControllerProtocol.CoreAbi}")
             .AppendLine($"状态：{state.Info}")
             .AppendLine($"选择模式：{state.Requested.Name()} · {state.OutputTitle}：{state.OutputLabel} · 下一步：{state.PrimaryAction}")
             .AppendLine($"音频保护：{(state.PlayStation ? state.AudioWarning ?? "无警告" : "不适用")}")
@@ -31,7 +32,7 @@ internal static class DiagnosticService
             .AppendLine(stream is null ? "输入会话：尚未建立" :
                 $"输入会话：{(stream.Open ? "活动" : "已结束")} · 通道 {stream.Source} · 原报告 {stream.NativeReports} / 公共报告 {stream.CommonReports} · 最后有效输入距今 {stream.LastInputAgeSeconds:F2} 秒 · 最大间隔 {stream.LongestGapMilliseconds:F1} ms · 恢复 {stream.Recovery} · {stream.EndReason}")
             .AppendLine($"电量读取：{(controller.BatteryIsSnapshot ? "公共体感模式保留上次读数，不切换输入通道" : "随原输入报告更新")}")
-            .AppendLine($"回报率：{metrics.Hertz:F1} Hz · 报告间隔：{metrics.IntervalMilliseconds:F2} ms")
+            .AppendLine($"{(settings.Grip == ControllerGrip.JoyPair ? "合计回报率" : "回报率")}：{metrics.Hertz:F1} Hz · 报告间隔：{metrics.IntervalMilliseconds:F2} ms")
             .AppendLine($"本机转发：中位 {Time(metrics.ForwardMedianMilliseconds)} · P95 {Time(metrics.ForwardP95Milliseconds)} · {metrics.Samples} 样本（不代表端到端延迟）");
         try {
             var adapters = await NativeOperation.WaitAsync(DeviceInformation.FindAllAsync(BluetoothAdapter.GetDeviceSelector(),

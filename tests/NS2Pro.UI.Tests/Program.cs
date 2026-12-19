@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Reflection;
 using System.Text.Json;
 using Microsoft.UI.Dispatching;
+using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 
 internal static partial class Program
@@ -14,6 +15,7 @@ internal static partial class Program
     {
         try {
             if (!Environment.GetCommandLineArgs().Contains("--preview-onboarding")) throw new Exception("Preview isolation is required");
+            if (NS2Pro.Core.ControllerProtocol.CoreAbi != 2) throw new Exception("Unexpected Rust ABI");
             var assembly = typeof(NS2Pro.App.MainWindow).Assembly;
             var instanceType = assembly.GetType("NS2Pro.App.Services.SingleInstance")!;
             using var instance = (IDisposable)Activator.CreateInstance(instanceType, ["Local\\NS2Pro.DependencySmoke." + Guid.NewGuid()])!;
@@ -34,6 +36,7 @@ internal static partial class Program
                     try {
                         window = (NS2Pro.App.MainWindow)appType.GetField("window", Private)!.GetValue(app)!;
                         if (window is null) throw new Exception("The real app did not create its window");
+                        CheckPreviewDisplay(window);
                         Passed.Add("Actual application XAML resources and native window initialized");
                         var navigation = (Microsoft.UI.Xaml.Controls.NavigationView)window.GetType().GetField("navigation", Private)!.GetValue(window)!;
                         if (navigation.MenuItems.OfType<Microsoft.UI.Xaml.Controls.NavigationViewItem>().Any(x => Equals(x.Tag, "setup"))) throw new Exception("Guide still occupies primary navigation");
@@ -439,9 +442,22 @@ internal static partial class Program
                         window.Content.UpdateLayout();
                         var notice = (Microsoft.UI.Xaml.Controls.InfoBar)window.GetType().GetField("updateNotice", Private)!.GetValue(window)!;
                         if (!notice.IsOpen || notice.Visibility != Visibility.Visible || notice.Title != $"发现新版本 v{nextVersion}") throw new Exception("Update banner did not open");
-                        var link = (Microsoft.UI.Xaml.Controls.HyperlinkButton)notice.ActionButton;
-                        if (link.NavigateUri.AbsoluteUri != NS2Pro.App.Services.UpdateService.ReleasesUrl) throw new Exception("Unexpected update destination");
-                        Passed.Add("New-version notice opens with the fixed Release download link");
+                        if (notice.ActionButton is not Microsoft.UI.Xaml.Controls.Button { Content: "更新并重启应用" } ||
+                            Field<Microsoft.UI.Xaml.Controls.Button>(window, "cardUpdate").Visibility != Visibility.Visible)
+                            throw new Exception("The banner and settings must both provide an install action");
+                        var downloadBar = Field<Microsoft.UI.Xaml.Controls.ProgressBar>(window, "updateProgress");
+                        var reportProgress = window.GetType().GetMethod("ReportDownload", Private)!;
+                        reportProgress.Invoke(window, [new NS2Pro.App.Services.UpdateProgress(512, 1024)]);
+                        if (downloadBar.IsIndeterminate || downloadBar.Value != 50 || !notice.Message.Contains("50%")) throw new Exception("No download downloadBar");
+                        reportProgress.Invoke(window, [new NS2Pro.App.Services.UpdateProgress(1024, null, true)]);
+                        if (!downloadBar.IsIndeterminate || !notice.Message.Contains("校验")) throw new Exception("Verification should be visible");
+                        showUpdate.Invoke(window, [new NS2Pro.App.Services.UpdateCheckResult(NS2Pro.App.Services.UpdateCheckState.Available, nextVersion) { InvalidAsset = true }]);
+                        if (notice.ActionButton is not Microsoft.UI.Xaml.Controls.HyperlinkButton link ||
+                            link.NavigateUri.AbsoluteUri != NS2Pro.App.Services.UpdateService.ReleasesUrl ||
+                            Field<Microsoft.UI.Xaml.Controls.Button>(window, "cardUpdate").Visibility != Visibility.Collapsed)
+                            throw new Exception("Missing asset must only offer the fixed Release link");
+                        showUpdate.Invoke(window, [new NS2Pro.App.Services.UpdateCheckResult(NS2Pro.App.Services.UpdateCheckState.Available, nextVersion)]);
+                        Passed.Add("One-click updates and digest verification progress, manual fallback without valid assets");
                         await CheckHighRateViewAsync(window, previewController, previewSettings);
                         await CheckWindowsAsync(window, previewController, previewSettings, (NS2Pro.App.Controls.ConnectionGuideView)guide);
                         notice.IsOpen = false;
@@ -450,8 +466,9 @@ internal static partial class Program
                         showUpdate.Invoke(window, [new NS2Pro.App.Services.UpdateCheckResult(NS2Pro.App.Services.UpdateCheckState.Current, installedVersion.ToString(3))]);
                         if (notice.IsOpen || notice.Visibility != Visibility.Collapsed) throw new Exception("Withdrawn update leaves a stale banner");
                         Passed.Add("Update notice dismisses and clears if the current version needs no update");
+                        CheckPreviewDisplay(window);
                         var modules = Process.GetCurrentProcess().Modules.Cast<ProcessModule>().ToArray();
-                        foreach (var name in new[] { "Microsoft.ui.xaml.dll", "Microsoft.WindowsAppRuntime.dll", "Microsoft.UI.Windowing.Core.dll" }) {
+                        foreach (var name in new[] { "Microsoft.ui.xaml.dll", "Microsoft.WindowsAppRuntime.dll", "Microsoft.UI.Windowing.Core.dll", "ns2pro_core.dll" }) {
                             var module = modules.FirstOrDefault(m => string.Equals(m.ModuleName, name, StringComparison.OrdinalIgnoreCase));
                             if (module is null || !Path.GetDirectoryName(module.FileName)!.Equals(AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase))
                                 throw new Exception("Expected app-local runtime module: " + name);
@@ -465,7 +482,7 @@ internal static partial class Program
 
                     } catch (Exception error) { WriteFailure(error); }
                     finally {
-                        if (window is not null) await (Task)window.GetType().GetMethod("ExitAsync", Private)!.Invoke(window, null)!;
+                        if (window is not null) await (Task)window.GetType().GetMethod("ExitAsync", Private)!.Invoke(window, [false])!;
                         else app.Exit();
                     }
                 };
@@ -473,6 +490,20 @@ internal static partial class Program
             });
         } catch (Exception error) { WriteFailure(error); }
     }
+    private static void CheckPreviewDisplay(NS2Pro.App.MainWindow window)
+    {
+        if (!Environment.GetCommandLineArgs().Contains("--secondary-display")) return;
+        var appWindow = window.AppWindow;
+        var display = DisplayArea.GetFromWindowId(appWindow.Id, DisplayAreaFallback.Primary);
+        var bounds = display.OuterBounds;
+        var pos = appWindow.Position;
+        var size = appWindow.Size;
+        if (display.IsPrimary || pos.X < bounds.X || pos.Y < bounds.Y ||
+            pos.X + size.Width > bounds.X + bounds.Width || pos.Y + size.Height > bounds.Y + bounds.Height)
+            throw new Exception("Preview is outside the secondary display");
+        Passed.Add($"Secondary display verified at ({pos.X},{pos.Y}), {size.Width} x {size.Height}");
+    }
+
     private static void WriteFailure(Exception error) { File.WriteAllText(Report, JsonSerializer.Serialize(new { Passed, Error = error.ToString() }, new JsonSerializerOptions { WriteIndented = true })); Environment.ExitCode = 1; }
     private static IEnumerable<DependencyObject> Descendants(DependencyObject item)
     {

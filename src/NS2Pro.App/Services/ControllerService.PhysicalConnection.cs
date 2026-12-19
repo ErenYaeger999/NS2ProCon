@@ -13,7 +13,8 @@ public sealed partial class ControllerService
 
     /// <summary>All state and resource lifetimes below belong to a single physical connection.</summary>
     private sealed class PhysicalConnection(ControllerService owner, AppSettings settings, InputStreamSession physical,
-        BluetoothLEDevice device, ConnectionAttempt attempt, string mac, long preferenceRevision)
+        BluetoothLEDevice device, ConnectionAttempt attempt, string mac, long preferenceRevision,
+        ControllerGrip grip, BluetoothLEDevice? companion)
     {
         private readonly GattOperationLane lane = new(physical);
         private Task hapticWork = Task.CompletedTask;
@@ -28,11 +29,24 @@ public sealed partial class ControllerService
             AppLog.Write("info", "连接阶段：" + name);
         }
 
-        public async Task RunAsync()
+        public Task RunAsync() => WithLinkAsync(device, async primary => {
+            using var preference = owner.OpenPreference(device, Token, grip);
+            owner.connectionPreference = preference;
+            try {
+                if (companion is null) await StartOutputAsync(primary, null, preference);
+                else await WithLinkAsync(companion, left => StartOutputAsync(primary, left, preference));
+            } finally {
+                if (physical.TransportLost && preference.SkipHighRateOnReconnect) owner.highRateInterrupted = true;
+            }
+        });
+
+        // Nest the left link inside the primary link. Both share cancellation and a
+        // single game output. Services stay alive until callbacks and writes finish.
+        private async Task WithLinkAsync(BluetoothLEDevice link, Func<IReadOnlyList<GattCharacteristic>, Task> use)
         {
             var token = physical.Token;
             Stage("建立蓝牙会话");
-            using var session = await lane.RunAsync("建立 GATT 会话", () => GattSession.FromDeviceIdAsync(device.BluetoothDeviceId), token, 15,
+            using var session = await lane.RunAsync("建立 GATT 会话", () => GattSession.FromDeviceIdAsync(link.BluetoothDeviceId), token, 15,
                 releaseLate: value => value?.Dispose());
             int sawActiveSession = session?.SessionStatus == GattSessionStatus.Active ? 1 : 0;
             void SessionChanged(GattSession sender, GattSessionStatusChangedEventArgs args) {
@@ -45,10 +59,8 @@ public sealed partial class ControllerService
             if (session is not null) session.SessionStatusChanged += SessionChanged;
             try {
                 if (session is not null) session.MaintainConnection = true;
-                using var preference = owner.OpenPreference(device, token);
-                owner.connectionPreference = preference;
                 Stage("读取手柄服务");
-                var discovery = await lane.RunAsync("读取手柄服务", () => device.GetGattServicesForUuidAsync(ServiceUuid, BluetoothCacheMode.Uncached), token, 20,
+                var discovery = await lane.RunAsync("读取手柄服务", () => link.GetGattServicesForUuidAsync(ServiceUuid, BluetoothCacheMode.Uncached), token, 20,
                     value => { foreach (var item in value.Services) item.Dispose(); });
                 using var discoveredServices = new ServiceCollection(discovery.Services);
                 AppLog.Write("info", $"服务读取：{discovery.Status} · 协议错误 {discovery.ProtocolError?.ToString("X2") ?? "无"} · 数量 {discovery.Services.Count}");
@@ -59,11 +71,7 @@ public sealed partial class ControllerService
                 var characteristics = await lane.RunAsync("读取输入通道", () => service.GetCharacteristicsAsync(BluetoothCacheMode.Uncached), token, 15);
                 AppLog.Write("info", $"通道读取：{characteristics.Status} · 协议错误 {characteristics.ProtocolError?.ToString("X2") ?? "无"} · 数量 {characteristics.Characteristics.Count}");
                 if (characteristics.Status != GattCommunicationStatus.Success) throw new InvalidOperationException($"无法读取手柄输入通道（{characteristics.Status}）");
-                try { await StartOutputAsync(characteristics.Characteristics, preference); }
-                finally {
-                    // Never reapply the same trial in an automatic reconnect loop.
-                    if (physical.TransportLost && preference.SkipHighRateOnReconnect) owner.highRateInterrupted = true;
-                }
+                await use(characteristics.Characteristics);
             } finally {
                 if (session is not null) {
                     try { session.SessionStatusChanged -= SessionChanged; } catch (Exception) { }
@@ -72,16 +80,25 @@ public sealed partial class ControllerService
             }
         }
 
-        private async Task StartOutputAsync(IReadOnlyList<GattCharacteristic> characteristics, ConnectionPreference preference)
+        private async Task StartOutputAsync(IReadOnlyList<GattCharacteristic> characteristics,
+            IReadOnlyList<GattCharacteristic>? left, ConnectionPreference preference)
         {
             var token = Token;
             GattCharacteristic Find(Guid id) => characteristics.FirstOrDefault(x => x.Uuid == id)
                 ?? throw new InvalidOperationException($"手柄缺少所需蓝牙通道 {id}");
             var command = Find(CommandUuid);
             var response = Find(ResponseUuid);
-            var reportCharacteristic = Find(InputUuid);
+            var reportCharacteristic = Find(grip == ControllerGrip.JoyPair ? JoyRightUuid : InputUuid);
+            GattCharacteristic? companionReport = null;
             Stage("读取摇杆校准");
-            var calibration = await ReadCalibrationsAsync(command, response, physical, lane, token);
+            var calibration = await ReadCalibrationsAsync(command, response, physical, lane, token, grip != ControllerGrip.Pro);
+            if (left is not null) {
+                GattCharacteristic Left(Guid id) => left.FirstOrDefault(c => c.Uuid == id)
+                    ?? throw new InvalidOperationException($"左手柄缺少蓝牙通道 {id}");
+                companionReport = Left(JoyLeftUuid);
+                var other = await ReadCalibrationsAsync(Left(CommandUuid), Left(ResponseUuid), physical, lane, token, true);
+                calibration = [other[0], calibration[0]];
+            }
             Stage("创建游戏输出");
             var factory = new GameOutputFactory(() => new VirtualGamepad(), owner.OpenEnhancedOutputAsync);
             if (owner.activeOutputMode == GameOutputMode.DualSenseExperimental)
@@ -102,12 +119,14 @@ public sealed partial class ControllerService
             owner.performance.Reset();
             output.InputForwarded += owner.performance.RecordForward;
             if (settings.MotionEnabled(session.Mode)) {
-                var saved = settings.MotionCalibration;
-                owner.motion = motion = new(saved?.Address == mac ? saved.Bias : null);
+                var saved = settings.CalibrationFor(grip);
+                owner.motion = motion = new(saved?.Address == mac ? saved.Bias : null, grip: grip);
             }
-            var vibration = characteristics.FirstOrDefault(x => x.Uuid == HapticProtocol.BluetoothUuid);
+            var vibrationUuid = grip == ControllerGrip.JoyPair ? JoyRightRumble : HapticProtocol.BluetoothUuid;
+            var vibration = characteristics.FirstOrDefault(x => x.Uuid == vibrationUuid);
+            var leftVibration = left?.FirstOrDefault(x => x.Uuid == JoyLeftRumble);
             var motionInput = characteristics.FirstOrDefault(x => x.Uuid == MotionProtocol.InputUuid);
-            var rumble = OpenFeedback(output, vibration);
+            var rumble = OpenFeedback(output, vibration, leftVibration);
             void NativeFeedback(HapticFrame frame) {
                 if (!physical.IsOpen) return;
                 if (!frame.IsSilent) Interlocked.Exchange(ref owner.nativeHapticAt, Stopwatch.GetTimestamp());
@@ -125,9 +144,9 @@ public sealed partial class ControllerService
                 owner.batteryIsSnapshot = false;
                 owner.batteryUnavailable = true;
                 await using var pump = new ControllerInputPump(physical, output, rumble, motion, owner.performance, settings,
-                    calibration, PublishInput, RememberConnection, mode: session.Mode);
+                    calibration, PublishInput, RememberConnection, mode: session.Mode, grip: grip);
                 owner.inputPump = pump;
-                await RunInputAsync(pump, reportCharacteristic, motionInput, command, response, preference);
+                await RunInputAsync(pump, reportCharacteristic, companionReport, motionInput, command, response, preference);
             } finally {
                 physical.End("输入会话已结束");
                 owner.motion = null; owner.inputPump = null;
@@ -147,10 +166,10 @@ public sealed partial class ControllerService
             }
         }
 
-        private HapticSession? OpenFeedback(IGameOutput output, GattCharacteristic? vibration)
+        private HapticSession? OpenFeedback(IGameOutput output, GattCharacteristic? vibration, GattCharacteristic? leftVibration)
         {
-            if (vibration is null || !output.FeedbackAvailable ||
-                !vibration.CharacteristicProperties.HasFlag(GattCharacteristicProperties.WriteWithoutResponse)) {
+            static bool Writable(GattCharacteristic? c) => c?.CharacteristicProperties.HasFlag(GattCharacteristicProperties.WriteWithoutResponse) == true;
+            if (!output.FeedbackAvailable || (!Writable(vibration) && !Writable(leftVibration))) {
                 owner.hapticMessage = vibration is null ? "手柄未提供震动通道，按键连接可继续使用" :
                     !output.FeedbackAvailable ? "游戏震动回调不可用，按键连接可继续使用" : "手柄震动通道不可写入，按键连接可继续使用";
                 AppLog.Write("warn", owner.hapticMessage);
@@ -161,8 +180,20 @@ public sealed partial class ControllerService
                 if (physical.TransportLost) return;
                 cancellationToken.ThrowIfCancellationRequested();
                 if (!physical.IsOpen) packet = HapticProtocol.EncodeBluetooth(default, packet[1], 1);
-                using var writer = new DataWriter(); writer.WriteBytes(packet);
-                var operation = vibration.WriteValueAsync(writer.DetachBuffer(), GattWriteOption.WriteWithoutResponse);
+                if (grip == ControllerGrip.Pro) await WriteAsync(vibration!, packet, cancellationToken);
+                else {
+                    var primary = Writable(vibration) ? WriteAsync(vibration!,
+                        JoyConSession.Rumble(packet, left: false), cancellationToken) : Task.CompletedTask;
+                    var secondary = Writable(leftVibration) ? WriteAsync(leftVibration!,
+                        JoyConSession.Rumble(packet, left: true), cancellationToken) : Task.CompletedTask;
+                    await Task.WhenAll(primary, secondary);
+                }
+            }, settings.RumbleEnabled, settings.RumbleStrength, text => AppLog.Write("warn", text));
+
+            static async Task WriteAsync(GattCharacteristic channel, byte[] bytes, CancellationToken cancellationToken)
+            {
+                using var writer = new DataWriter(); writer.WriteBytes(bytes);
+                var operation = channel.WriteValueAsync(writer.DetachBuffer(), GattWriteOption.WriteWithoutResponse);
                 // A token passed to AsTask can complete the projection while Windows
                 // is still writing. Keep the actual operation as the reconnect fence.
                 var task = operation.AsTask();
@@ -171,7 +202,7 @@ public sealed partial class ControllerService
                 });
                 var result = await task.ConfigureAwait(false);
                 if (result != GattCommunicationStatus.Success) throw new IOException("蓝牙震动写入失败：" + result);
-            }, settings.RumbleEnabled, settings.RumbleStrength, text => AppLog.Write("warn", text));
+            }
         }
 
         private void PublishInput(ControllerInput? value, bool unavailable, bool snapshot)
@@ -184,7 +215,10 @@ public sealed partial class ControllerService
         private void RememberConnection()
         {
             AppLog.Write("info", "已收到首份输入报告，实时检测已开始");
-            try { settings.RememberConnection(mac, preferenceRevision); }
+            try {
+                if (grip == ControllerGrip.Pro) settings.RememberConnection(mac, preferenceRevision);
+                else settings.RememberJoyCons(mac, FormatAddress(companion!.BluetoothAddress));
+            }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException) {
                 owner.ReportAddressSaveFailure(error);
             }
@@ -194,7 +228,7 @@ public sealed partial class ControllerService
         {
             if (motion?.TakeCalibration(force) is not { } bias) return;
             try {
-                settings.SaveCalibration(mac, bias);
+                settings.SaveCalibration(mac, bias, grip);
                 motion.MarkCalibrationSaved(true);
                 AppLog.Write("info", "体感静止零点已保存到本机，未写入手柄");
             } catch (Exception error) when (error is IOException or UnauthorizedAccessException) {
@@ -204,14 +238,18 @@ public sealed partial class ControllerService
         }
 
         private async Task RunInputAsync(ControllerInputPump pump, GattCharacteristic reportCharacteristic,
-            GattCharacteristic? motionInput, GattCharacteristic command, GattCharacteristic response, ConnectionPreference preference)
+            GattCharacteristic? companionReport, GattCharacteristic? motionInput, GattCharacteristic command, GattCharacteristic response, ConnectionPreference preference)
         {
             var token = Token;
             void Received(GattCharacteristic sender, GattValueChangedEventArgs args)
             {
                 long at = Stopwatch.GetTimestamp();
                 if (!physical.IsOpen) return;
-                try { pump.ReceiveNative(ReadBuffer(args.CharacteristicValue), at); }
+                try {
+                    var data = ReadBuffer(args.CharacteristicValue);
+                    if (sender.Uuid == JoyLeftUuid && companionReport is not null) pump.ReceiveCompanion(data, at);
+                    else pump.ReceiveNative(data, at);
+                }
                 catch (Exception error) {
                     physical.End("输入读取失败", error: error);
                     AppLog.Write("error", "输入读取失败：" + error.Message);
@@ -219,6 +257,12 @@ public sealed partial class ControllerService
             }
             BluetoothMotion? motionConnection = null;
             try {
+                if (companionReport is not null) {
+                    companionReport.ValueChanged += Received;
+                    var other = await lane.RunAsync("订阅左手柄输入", () => companionReport.WriteClientCharacteristicConfigurationDescriptorAsync(
+                        GattClientCharacteristicConfigurationDescriptorValue.Notify), token, 10);
+                    if (other != GattCommunicationStatus.Success) throw new IOException($"无法订阅左手柄输入（{other}）");
+                }
                 reportCharacteristic.ValueChanged += Received;
                 Stage("订阅手柄输入");
                 var subscribed = await lane.RunAsync("订阅原按键通知", () => reportCharacteristic.WriteClientCharacteristicConfigurationDescriptorAsync(GattClientCharacteristicConfigurationDescriptorValue.Notify), token, 10);
@@ -232,21 +276,27 @@ public sealed partial class ControllerService
                         command, response, motion, pump, lane, physical, token);
                 }
                 var primary = physical.Source == InputReportSource.Common ? motionInput! : reportCharacteristic;
-                await WaitForDisconnectAsync(pump, primary, preference);
+                await WaitForDisconnectAsync(pump, primary, companionReport, preference);
             } finally {
                 pump.Stop();
                 try { reportCharacteristic.ValueChanged -= Received; } catch (Exception) { }
+                if (companionReport is not null) try { companionReport.ValueChanged -= Received; } catch (Exception) { }
                 SaveMotionCalibration(force: true);
                 if (motionConnection is not null) await motionConnection.DisposeAsync();
                 if (!physical.TransportLost && lane.IsUsable) {
                     try { await lane.RunAsync("清理原按键通知", () => reportCharacteristic.WriteClientCharacteristicConfigurationDescriptorAsync(GattClientCharacteristicConfigurationDescriptorValue.None), CancellationToken.None, 2); }
                     catch (Exception error) { AppLog.Write("warn", "原按键通知清理未完成：" + error.Message); }
                 }
+                if (companionReport is not null && !physical.TransportLost && lane.IsUsable) {
+                    try { await lane.RunAsync("清理左手柄通知", () => companionReport.WriteClientCharacteristicConfigurationDescriptorAsync(
+                        GattClientCharacteristicConfigurationDescriptorValue.None), CancellationToken.None, 2); }
+                    catch (Exception error) { AppLog.Write("warn", "左手柄通知清理未完成：" + error.Message); }
+                }
                 LogSession(pump);
             }
         }
 
-        private async Task WaitForDisconnectAsync(ControllerInputPump pump, GattCharacteristic primary, ConnectionPreference preference)
+        private async Task WaitForDisconnectAsync(ControllerInputPump pump, GattCharacteristic primary, GattCharacteristic? companionReport, ConnectionPreference preference)
         {
             var token = Token;
             bool stalled = false;
@@ -281,7 +331,7 @@ public sealed partial class ControllerService
                     Stage("恢复手柄输入");
                     owner.Publish(ConnectionPhase.WaitingForInput, "输入中断，正在尝试恢复；请操作按键或摇杆…", mac, 0, total);
                     if (preference.ReleaseForRecovery()) AppLog.Write("info", "已释放本会话的连接参数请求，由系统决定连接参数");
-                    await RecoverAsync(pump, primary, health.Source);
+                    await RecoverAsync(pump, primary, companionReport, health.Source);
                     continue;
                 }
                 if (!receiving && total > 0 && physical.NextAction == InputStreamAction.Stop)
@@ -294,13 +344,17 @@ public sealed partial class ControllerService
             token.ThrowIfCancellationRequested();
         }
 
-        private async Task RecoverAsync(ControllerInputPump pump, GattCharacteristic primary, InputReportSource source)
+        private async Task RecoverAsync(ControllerInputPump pump, GattCharacteristic primary, GattCharacteristic? companionReport, InputReportSource source)
         {
             async Task SetNotification(bool enabled, CancellationToken ct) {
                 string step = (enabled ? "Notify 重新订阅 " : "None 停用通知 ") + source;
                 if (await lane.RunAsync(step, () => primary.WriteClientCharacteristicConfigurationDescriptorAsync(
                     enabled ? GattClientCharacteristicConfigurationDescriptorValue.Notify : GattClientCharacteristicConfigurationDescriptorValue.None), ct) != GattCommunicationStatus.Success)
                     throw new IOException(step + "失败");
+                if (companionReport is not null && await lane.RunAsync(step + " 左手柄", () =>
+                    companionReport.WriteClientCharacteristicConfigurationDescriptorAsync(enabled ?
+                        GattClientCharacteristicConfigurationDescriptorValue.Notify : GattClientCharacteristicConfigurationDescriptorValue.None), ct)
+                        != GattCommunicationStatus.Success) throw new IOException(step + " 左手柄失败");
                 AppLog.Write("info", "GATT 已确认：" + step);
             }
             bool recovered;
@@ -327,7 +381,7 @@ public sealed partial class ControllerService
         }
     }
 
-    private static async Task<StickCalibration[]> ReadCalibrationsAsync(GattCharacteristic command, GattCharacteristic response, InputStreamSession physical, GattOperationLane lane, CancellationToken token)
+    private static async Task<StickCalibration[]> ReadCalibrationsAsync(GattCharacteristic command, GattCharacteristic response, InputStreamSession physical, GattOperationLane lane, CancellationToken token, bool singleStick)
     {
         TaskCompletionSource<byte[]>? pending = null;
         void Received(GattCharacteristic sender, GattValueChangedEventArgs args) {
@@ -350,9 +404,10 @@ public sealed partial class ControllerService
                 return ControllerProtocol.ParseCalibrationResponse(await pending.Task.WaitAsync(TimeSpan.FromSeconds(4), token), address);
             }
             var values = new List<StickCalibration>();
-            foreach (var (user, factory) in new (uint, uint)[] { (0x1fc042, 0x130a8), (0x1fc062, 0x130e8) }) {
+            foreach (var (user, factory) in new[] { ControllerProtocol.CalibrationSlots(false), ControllerProtocol.CalibrationSlots(true) }) {
                 var calibration = ControllerProtocol.ParseCalibration(await Read(user)) ?? ControllerProtocol.ParseCalibration(await Read(factory));
                 values.Add(calibration ?? throw new InvalidDataException("手柄没有有效的摇杆校准数据"));
+                if (singleStick) break; // Both Joy-Con 2 models store their only stick in slot one.
             }
             return values.ToArray();
         } finally {

@@ -19,6 +19,15 @@ public static class SyncHint
             MaxWidth = 240, TextWrapping = TextWrapping.Wrap } }
     };
 
+    public static void SetDevice(Button button, bool pair)
+    {
+        if (button.Flyout is Flyout { Content: TextBlock label }) {
+            string value = pair ? "两只 Joy-Con 2 的 SYNC 小圆键都在内侧，位于 SL 和 SR 之间。分别长按，直到两侧指示灯滚动。" :
+                "SYNC 是" + Location + "。拔掉 USB 线，长按小圆键，直到指示灯循环闪烁。";
+            if (label.Text != value) label.Text = value;
+        }
+    }
+
     public static Button CreateIcon()
     {
         var icon = new Button {

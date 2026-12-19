@@ -11,6 +11,10 @@ public sealed partial class ControllerService(AppSettings settings, EnhancementS
     Func<ulong, BluetoothAddressType, CancellationToken, Task<BluetoothLEDevice?>>? openDevice = null)
 {
     public static readonly Guid InputUuid = new("7492866c-ec3e-4619-8258-32755ffcc0f8");
+    private static readonly Guid JoyLeftUuid = new("cc1bbbb5-7354-4d32-a716-a81cb241a32a");
+    private static readonly Guid JoyRightUuid = new("d5a9e01e-2ffc-4cca-b20c-8b67142bf442");
+    private static readonly Guid JoyLeftRumble = new("289326cb-a471-485d-a8f4-240c14f18241");
+    private static readonly Guid JoyRightRumble = new("fa19b0fb-cd1f-46a7-84a1-bbb09e00c149");
     private static readonly Guid ServiceUuid = new("ab7de9be-89fe-49ad-828f-118f09df7fd0");
     private static readonly Guid CommandUuid = new("649d4ac9-8eb7-4e6c-af44-1ea54fe5f005");
     private static readonly Guid ResponseUuid = new("c765a961-d9d8-4d36-a20a-5315b111836a");
@@ -31,7 +35,9 @@ public sealed partial class ControllerService(AppSettings settings, EnhancementS
     private volatile InputStreamSession? inputSession;
     private volatile bool batteryIsSnapshot, batteryUnavailable;
     private Task previousGattWork = Task.CompletedTask;
+    internal ControllerGrip Grip => settings.Grip;
     public bool BatteryIsSnapshot => batteryIsSnapshot;
+    public (int? Left, int? Right) JoyBatteries => inputPump?.Batteries ?? default;
     public bool HasBatteryReading => !batteryUnavailable;
     public InputStreamSnapshot? InputStream => inputSession?.Snapshot;
     public ControllerInput? RecentPress => inputPump?.RecentPress;
@@ -191,6 +197,7 @@ public sealed partial class ControllerService(AppSettings settings, EnhancementS
                 },
                 ct => enhancement.PrepareAsync(settings, token: ct),
                 PrerequisiteService.CheckCommonDriverAsync);
+            var grip = settings.Grip;
             var requested = settings.RequestedOutput;
             activeOutputMode = await checks.SelectAsync(requested, token);
             token.ThrowIfCancellationRequested();
@@ -198,9 +205,9 @@ public sealed partial class ControllerService(AppSettings settings, EnhancementS
             var search = new ControllerSearch(replaceController);
             while (!token.IsCancellationRequested) {
                 while (systemSuspended) await Task.Delay(250, token);
-                Publish(ConnectionPhase.Searching, search.Reconnecting ? "连接已断开，请长按顶部 SYNC 重新连接" : "长按手柄顶部 SYNC，直到指示灯循环闪烁");
+                Publish(ConnectionPhase.Searching, grip != ControllerGrip.Pro ? grip.SyncInstructions() : search.Reconnecting ? "连接已断开，请长按顶部 SYNC 重新连接" : "长按手柄顶部 SYNC，直到指示灯循环闪烁");
                 if (AppSettings.IsPreview) { await Task.Delay(Timeout.Infinite, token); return; }
-                var found = await WaitForControllerAsync(token, search);
+                var found = await WaitForControllerAsync(token, search, grip, replaceController && !search.Reconnecting);
                 if (systemSuspended) continue;
                 var attempt = new ConnectionAttempt();
                 try { search.EndAttempt(await ConnectAsync(found, attempt, token)); }
@@ -223,16 +230,25 @@ public sealed partial class ControllerService(AppSettings settings, EnhancementS
         finally { input = null; motion = null; inputPump = null; performance.Reset(); }
     }
 
-    private sealed record DiscoveredController(ulong Address, BluetoothAddressType Type, short Rssi, long PreferenceRevision);
-    private async Task<DiscoveredController> WaitForControllerAsync(CancellationToken token, ControllerSearch search)
+    private sealed record DiscoveredController(ulong Address, BluetoothAddressType Type, short Rssi, long PreferenceRevision,
+        ControllerGrip Grip, long SeenAt, DiscoveredController? Companion = null);
+    private async Task<DiscoveredController> WaitForControllerAsync(CancellationToken token, ControllerSearch search, ControllerGrip grip, bool replace)
     {
         var ready = new TaskCompletionSource<DiscoveredController>(TaskCreationOptions.RunContinuationsAsynchronously);
         var preference = settings.GetAddressPreference();
-        var targetAddress = search.BeginScan(preference);
+        var targetAddress = grip == ControllerGrip.Pro ? search.BeginScan(preference) : "";
+        var leftTarget = replace ? "" : settings.JoyLeftAddress;
+        var rightTarget = replace ? "" : settings.JoyRightAddress;
+        DiscoveredController? left = null, right = null;
+        var scanGate = new object();
         using var searchHints = new CancellationTokenSource();
         async Task HintAsync() {
             try { await Task.Delay(TimeSpan.FromSeconds(25), searchHints.Token);
                 if (ready.Task.IsCompleted || token.IsCancellationRequested) return;
+                if (grip != ControllerGrip.Pro) {
+                    Publish(ConnectionPhase.Searching, "请重新长按侧边 SYNC。要连接其他 Joy-Con 2，请点「更换手柄」。");
+                    return;
+                }
                 Publish(ConnectionPhase.Searching, targetAddress.Length > 0 ?
                     "正在查找已记住的手柄。更换手柄请点击「更换手柄」，再长按新手柄 SYNC。" :
                     "仍在等待手柄。确认 USB 已拔掉，并长按充电口旁的 SYNC 小键。");
@@ -244,11 +260,28 @@ public sealed partial class ControllerService(AppSettings settings, EnhancementS
             if (!ConnectionAttempt.CanUseAdvertisement(args.BluetoothAddress, args.RawSignalStrengthInDBm, args.IsAnonymous)) return;
             foreach (var manufacturer in args.Advertisement.ManufacturerData) {
                 if (manufacturer.CompanyId != ControllerProtocol.ManufacturerId) continue;
-                var decoded = ControllerProtocol.ParseAdvertisement(ReadBuffer(manufacturer.Data));
-                if (decoded?.Kind != AdvertisementKind.Discovery) continue;
+                var model = ControllerProtocol.DiscoveryModel(ReadBuffer(manufacturer.Data));
+                if (!grip.Accepts(model)) continue;
+                var expected = model switch {
+                    ControllerModel.JoyLeft => leftTarget, ControllerModel.JoyRight => rightTarget, _ => targetAddress
+                };
                 var address = FormatAddress(args.BluetoothAddress);
-                if (targetAddress.Length > 0 && !address.Equals(targetAddress, StringComparison.OrdinalIgnoreCase)) continue;
-                ready.TrySetResult(new(args.BluetoothAddress, args.BluetoothAddressType, args.RawSignalStrengthInDBm, preference.Revision));
+                if (expected.Length > 0 && !address.Equals(expected, StringComparison.OrdinalIgnoreCase)) continue;
+                var found = new DiscoveredController(args.BluetoothAddress, args.BluetoothAddressType,
+                    args.RawSignalStrengthInDBm, preference.Revision, grip, Stopwatch.GetTimestamp());
+                if (grip != ControllerGrip.JoyPair) { ready.TrySetResult(found); return; }
+                lock (scanGate) {
+                    if (ready.Task.IsCompleted || token.IsCancellationRequested || searchHints.IsCancellationRequested) return;
+                    // Require recent overlapping discovery broadcasts, in either order.
+                    bool Fresh(DiscoveredController? pad) => pad is not null && Stopwatch.GetElapsedTime(pad.SeenAt).TotalSeconds <= 8;
+                    bool firstSide = !Fresh(left) && !Fresh(right);
+                    if (model == ControllerModel.JoyLeft) left = found; else right = found;
+                    if (Fresh(left) && Fresh(right) && left!.Address != right!.Address)
+                        ready.TrySetResult(right with { Companion = left });
+                    else if (firstSide)
+                        Publish(ConnectionPhase.Searching, model == ControllerModel.JoyLeft ?
+                            "已发现左手柄，请长按右手柄侧边 SYNC。" : "已发现右手柄，请长按左手柄侧边 SYNC。");
+                }
             }
         };
         watcher.Stopped += (_, args) => {
@@ -276,17 +309,22 @@ public sealed partial class ControllerService(AppSettings settings, EnhancementS
             catch (TimeoutException error) { throw new IOException("Windows 尚未结束上次蓝牙请求，请稍候再重试连接。", error); }
         }
         Stage("打开蓝牙设备");
-        using var opening = CancellationTokenSource.CreateLinkedTokenSource(token);
-        opening.CancelAfter(TimeSpan.FromSeconds(15));
-        using var device = await (openDevice is not null ? openDevice(address, found.Type, opening.Token) :
-            NativeOperation.WaitAsync(found.Type == BluetoothAddressType.Unspecified ? BluetoothLEDevice.FromBluetoothAddressAsync(address) :
-                BluetoothLEDevice.FromBluetoothAddressAsync(address, found.Type), opening.Token, releaseLate: value => value?.Dispose()))
-            ?? throw new InvalidOperationException("Windows 未能打开广播中的手柄。请重新长按 SYNC，并退出其他连接工具后重试。");
+        async Task<BluetoothLEDevice> OpenAsync(DiscoveredController pad)
+        {
+            using var opening = CancellationTokenSource.CreateLinkedTokenSource(token);
+            opening.CancelAfter(TimeSpan.FromSeconds(15));
+            return await (openDevice is not null ? openDevice(pad.Address, pad.Type, opening.Token) :
+                NativeOperation.WaitAsync(pad.Type == BluetoothAddressType.Unspecified ? BluetoothLEDevice.FromBluetoothAddressAsync(pad.Address) :
+                    BluetoothLEDevice.FromBluetoothAddressAsync(pad.Address, pad.Type), opening.Token, releaseLate: value => value?.Dispose()))
+                ?? throw new InvalidOperationException("Windows 未能打开广播中的手柄。请重新长按 SYNC，并退出其他连接工具后重试。");
+        }
+        using var device = await OpenAsync(found);
+        using var companion = found.Companion is null ? null : await OpenAsync(found.Companion);
         AppLog.Write("info", $"蓝牙设备访问：{device.DeviceAccessInformation.CurrentStatus} · 当前连接 {device.ConnectionStatus}");
         using var physical = new InputStreamSession(token);
         inputSession = physical;
         if (systemSuspended) { physical.End("系统进入休眠", lost: true); return physical.Snapshot; }
-        var connection = new PhysicalConnection(this, settings, physical, device, attempt, mac, found.PreferenceRevision);
+        var connection = new PhysicalConnection(this, settings, physical, device, attempt, mac, found.PreferenceRevision, found.Grip, companion);
         int sawConnected = device.ConnectionStatus == BluetoothConnectionStatus.Connected ? 1 : 0;
         void StatusChanged(BluetoothLEDevice sender, object args)
         {
@@ -299,7 +337,10 @@ public sealed partial class ControllerService(AppSettings settings, EnhancementS
             } catch (Exception error) { physical.End("蓝牙会话已失效", lost: true, error: error); }
         }
         device.ConnectionStatusChanged += StatusChanged;
-        try { await connection.RunAsync(); }
+        try {
+            if (companion is not null) companion.ConnectionStatusChanged += StatusChanged;
+            await connection.RunAsync();
+        }
         catch (OperationCanceledException) when (!token.IsCancellationRequested && (physical.TransportLost || physical.Failure is not null)) {
             if (physical.Failure is { } failure) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
         } finally {
@@ -308,6 +349,7 @@ public sealed partial class ControllerService(AppSettings settings, EnhancementS
             previousGattWork = connection.WhenSettled;
             audioGuard = null; audioGuardUnavailable = false;
             try { device.ConnectionStatusChanged -= StatusChanged; } catch (Exception) { }
+            if (companion is not null) try { companion.ConnectionStatusChanged -= StatusChanged; } catch (Exception) { }
         }
         return physical.Snapshot;
     }

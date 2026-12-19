@@ -40,8 +40,8 @@ public sealed partial class MainWindow
         page.Children.Add(Card(behavior, 24));
         page.Children.Add(UpdateSettingsCard());
         var advanced = new StackPanel { Spacing = 14, Children = {
-            Text("应用会自动记住连接过的手柄。只有指定其他手柄或排查连接问题时才需要修改；留空可重新发现。", 12, false, AppPalette.Muted) } };
-        var target = new TextBox { Header = "指定手柄蓝牙地址", Text = settings.LastControllerAddress, PlaceholderText = "留空时自动发现正在等待配对的 Pro 手柄",
+            Text("下方地址只用于 Pro 手柄。Joy-Con 2 会单独记住左右两只，要重新选择请在总览点「更换手柄」。", 12, false, AppPalette.Muted) } };
+        var target = new TextBox { Header = "指定 Pro 手柄蓝牙地址", Text = settings.LastControllerAddress, PlaceholderText = "留空时自动发现正在等待配对的 Pro 手柄",
             Description = SyncHint.ForText(Text("长按 SYNC，让手柄进入配对广播状态。", 12, false, AppPalette.Muted)) };
         addressEditor = target; addressDirty = false;
         var addressStatus = Text("", 12, false, AppPalette.Muted); addressStatus.Visibility = Visibility.Collapsed;

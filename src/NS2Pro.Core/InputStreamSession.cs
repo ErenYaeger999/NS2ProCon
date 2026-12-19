@@ -1,4 +1,3 @@
-using System.Buffers.Binary;
 using System.Diagnostics;
 
 namespace NS2Pro.Core;
@@ -35,8 +34,8 @@ public sealed class InputStreamSession : IDisposable
     private readonly Func<long> now;
     private TaskCompletionSource updated = Signal();
     private long selectedAt, lastInputAt, endedAt, reports, nativeReports, commonReports;
-    private long acceptFrom, commonObservedAt;
-    private uint commonSequence;
+    private long acceptFrom;
+    private RustCore.Sequence sequence;
     private double longestGap;
     private bool closed, recoveryAttempted, transportLost, disabling;
     private InputReportSource source;
@@ -54,11 +53,8 @@ public sealed class InputStreamSession : IDisposable
         get { lock (gate) {
             var state = Snapshot;
             if (!state.Open) return InputStreamAction.Closed;
-            if (reports == 0) return state.LastInputAgeSeconds >= 10 ? InputStreamAction.Stop : InputStreamAction.Waiting;
-            if (Receiving) return InputStreamAction.Receiving;
-            if (!recoveryAttempted && state.LastInputAgeSeconds >= 3) return InputStreamAction.Recover;
-            if (recoveryAttempted && state.LastInputAgeSeconds >= 6) return InputStreamAction.Stop;
-            return InputStreamAction.Waiting;
+            return RustCore.ns2p_action(reports > 0 ? 1u : 0, Receiving ? 1u : 0,
+                recoveryAttempted ? 1u : 0, state.LastInputAgeSeconds);
         } }
     }
 
@@ -76,25 +72,21 @@ public sealed class InputStreamSession : IDisposable
 
     // FD2 carries both controls and IMU data. Reject an old report before either
     // consumer sees it, but allow a short control-only report or a masked IMU.
-    public bool AcceptCommonReport(ReadOnlySpan<byte> packet, long at)
+    public unsafe bool AcceptCommonReport(ReadOnlySpan<byte> packet, long at)
     {
-        if (packet.Length < 16) return false;
         lock (gate) {
-            if (!IsOpen || disabling || at <= 0 || at < acceptFrom || at < commonObservedAt ||
-                Stopwatch.GetElapsedTime(at, now()).TotalMilliseconds is < 0 or > MotionProtocol.FreshnessMilliseconds) return false;
-            // Only a real notification gap can reset the counter. Repeated packets
-            // keep arriving, but they must never refresh input health or motion.
-            bool contiguous = commonObservedAt != 0 &&
-                Stopwatch.GetElapsedTime(commonObservedAt, at).TotalMilliseconds <= MotionProtocol.FreshnessMilliseconds;
-            commonObservedAt = at;
-            uint sequence = BinaryPrimitives.ReadUInt32LittleEndian(packet);
-            if (contiguous) {
-                uint delta = unchecked(sequence - commonSequence);
-                if (delta == 0 || delta >= 0x80000000) return false;
-            }
-            commonSequence = sequence;
-            return true;
+            if (!IsOpen || disabling || at < acceptFrom) return false;
+            fixed (byte* ptr = packet)
+                return RustCore.ns2p_accept(ref sequence, new(ptr, packet.Length), at, now(), Stopwatch.Frequency) != 0;
         }
+    }
+
+    // Paired controllers buffer a half before they can record a complete sample.
+    // A notification queued before resubscription must never seed that buffer.
+    public bool CanBuffer(long at)
+    {
+        lock (gate) return IsOpen && !disabling && at >= acceptFrom && at >= lastInputAt &&
+            RustCore.ns2p_fresh(at, now(), Stopwatch.Frequency) != 0;
     }
 
     public bool Record(InputReportSource incoming, long at)
@@ -118,7 +110,7 @@ public sealed class InputStreamSession : IDisposable
     {
         lock (gate) {
             if (!IsOpen) return;
-            source = selected; acceptFrom = selectedAt = now(); lastInputAt = commonObservedAt = 0; disabling = false;
+            source = selected; acceptFrom = selectedAt = now(); lastInputAt = 0; sequence = default; disabling = false;
         }
     }
 
@@ -166,7 +158,7 @@ public sealed class InputStreamSession : IDisposable
                 // A notification may arrive before the Notify operation completes.
                 // Timestamp at callback entry, so callbacks queued before this epoch
                 // cannot satisfy the new first-frame wait.
-                before = reports; acceptFrom = now(); commonObservedAt = 0;
+                before = reports; acceptFrom = now(); sequence = default;
                 disabling = false; recovery = "重新订阅通知";
             }
             await enable(Token).ConfigureAwait(false);

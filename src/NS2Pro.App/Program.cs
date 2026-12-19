@@ -38,6 +38,12 @@ internal static class Program
                 AppIdentity.DisplayName, 0x40);
             return;
         }
+        try { _ = NS2Pro.Core.ControllerProtocol.CoreAbi; }
+        catch (Exception error) when (error is TypeInitializationException or DllNotFoundException or EntryPointNotFoundException or BadImageFormatException) {
+            AppLog.Write("error", error.ToString());
+            NativeMethods.MessageBox(IntPtr.Zero, "手柄共享核心加载失败。请完整解压或重新安装连接器，确保 ns2pro_core.dll 与程序版本一致。", AppIdentity.DisplayName, 0x10);
+            return;
+        }
         WinRT.ComWrappersSupport.InitializeComWrappers();
         Application.Start(_ => {
             SynchronizationContext.SetSynchronizationContext(new DispatcherQueueSynchronizationContext(DispatcherQueue.GetForCurrentThread()));

@@ -28,7 +28,7 @@ internal sealed class TrayIcon : IDisposable
     private readonly uint taskbarCreated;
     private ConnectionInfo connection = new(ConnectionPhase.Idle, "");
     private string primaryAction = "连接手柄";
-    private bool requiresSetup;
+    private bool requiresSetup, joyPair;
     private string tip = App.WindowTitle + " · 未连接 · 右键连接手柄";
     private bool disposed;
     public TrayIcon(IntPtr window, Action show, Action exit, Action connect, Action disconnect)
@@ -61,19 +61,20 @@ internal sealed class TrayIcon : IDisposable
         _ = Shell_NotifyIcon(4, ref data);
         return true;
     }
-    public void Update(ConnectionPresentation view)
+    public void Update(ConnectionPresentation view, bool pair)
     {
         var next = view.Info;
         var phase = next.Phase;
         if (disposed || connection.Phase == phase && connection.Output == next.Output && primaryAction == view.PrimaryAction &&
-            requiresSetup == view.RequiresSetup) return;
+            requiresSetup == view.RequiresSetup && joyPair == pair) return;
+        joyPair = pair;
         connection = next;
         primaryAction = view.PrimaryAction;
         requiresSetup = view.RequiresSetup;
         string state = phase switch {
             ConnectionPhase.Connected => "已连接 · " + (next.Output ?? GameOutputMode.Xbox).Name(),
             ConnectionPhase.WaitingForInput => "蓝牙已连接 · 等待手柄输入",
-            ConnectionPhase.Searching => "请长按手柄顶部充电口旁的小键",
+            ConnectionPhase.Searching => pair ? "请长按两只 Joy-Con 2 内侧的 SYNC 键" : "请长按手柄顶部充电口旁的小键",
             ConnectionPhase.Preparing or ConnectionPhase.Connecting => "正在连接手柄",
             ConnectionPhase.Stopping => "正在断开",
             ConnectionPhase.Error => "连接未完成 · 右键" + primaryAction,
@@ -102,7 +103,8 @@ internal sealed class TrayIcon : IDisposable
                     AppendMenu(menu, 0, 1, "打开 " + AppIdentity.DisplayName);
                     var phase = connection.Phase;
                     bool active = connection.CanStop;
-                    string label = phase == ConnectionPhase.Idle && !requiresSetup ? "连接手柄（长按顶部充电口旁的小键）" : primaryAction;
+                    string label = phase != ConnectionPhase.Idle || requiresSetup ? primaryAction :
+                        joyPair ? "连接 Joy-Con 2（长按两侧 SYNC）" : "连接手柄（长按顶部充电口旁的小键）";
                     AppendMenu(menu, AppSettings.IsPreview || phase == ConnectionPhase.Stopping ? 1u : 0u, active ? 4u : 3u, label);
                     AppendMenu(menu, 0x800, 0, "");
                     AppendMenu(menu, 0, 2, "断开并退出");

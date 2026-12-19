@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework></PropertyGroup>
   <ItemGroup><ProjectReference Include="..\..\src\NS2Pro.Core\NS2Pro.Core.csproj" /></ItemGroup>
+  <ItemGroup><Compile Include="..\..\src\NS2Pro.App\Services\ControllerGrips.cs" Link="ControllerGrips.cs" /></ItemGroup>
   <ItemGroup><Compile Include="..\..\src\NS2Pro.App\Services\AppSettings.cs" Link="AppSettings.cs" /></ItemGroup>
   <ItemGroup><Compile Include="..\..\src\NS2Pro.App\Services\RebootRequirement.cs" Link="RebootRequirement.cs" /></ItemGroup>
   <ItemGroup><Compile Include="..\..\src\NS2Pro.App\Services\SingleInstance.cs" Link="SingleInstance.cs" /></ItemGroup>
@@ -12,7 +13,7 @@
   <ItemGroup><Compile Include="..\..\src\NS2Pro.App\Services\RearButtonCapture.cs" Link="RearButtonCapture.cs" /></ItemGroup>
   <ItemGroup><Compile Include="..\..\src\NS2Pro.App\Services\ViiperGamepad.cs" Link="ViiperGamepad.cs" /></ItemGroup>
   <ItemGroup><Compile Include="..\..\src\NS2Pro.App\Services\BackendAccess.cs" Link="BackendAccess.cs" /></ItemGroup>
-  <ItemGroup><Compile Include="..\..\src\NS2Pro.App\Services\UpdateService.cs" Link="UpdateService.cs" /></ItemGroup>
+  <ItemGroup><Compile Include="..\..\src\NS2Pro.App\Services\Update*.cs" Link="%(Filename)%(Extension)" /></ItemGroup>
   <ItemGroup><Compile Include="..\..\src\NS2Pro.App\Services\EnhancementComponents.cs" Link="EnhancementComponents.cs" /></ItemGroup>
   <ItemGroup><Compile Include="..\..\src\NS2Pro.App\Services\EnhancementStatus.cs" Link="EnhancementStatus.cs" /></ItemGroup>
   <ItemGroup><Compile Include="..\..\src\NS2Pro.App\Services\WindowsAudioDefaults.cs" Link="WindowsAudioDefaults.cs" /></ItemGroup>

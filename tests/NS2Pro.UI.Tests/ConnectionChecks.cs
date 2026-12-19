@@ -335,6 +335,58 @@ internal static partial class Program
         }
     }
 
+    private static async Task CheckJoyPairAsync(MainWindow window, ControllerService controller, AppSettings settings,
+        Action<ConnectionInfo, ControllerInput?> set)
+    {
+        Navigate(window, "overview");
+        var selector = Field<ComboBox>(Field<object>(window, "live"), "gripSelector");
+        if (selector.Items.Count != 2 || !selector.IsEnabled) throw new Exception("Expected Pro and Joy-Con 2 pair in the selector");
+        var old = settings.Grip;
+        try {
+            selector.SelectedIndex = (int)ControllerGrip.JoyPair;
+            await Task.Delay(200);
+            if (settings.Grip != ControllerGrip.JoyPair) throw new Exception("Joy-Con selector did not update settings");
+            await Capture((FrameworkElement)window.Content, "joy-pair-idle.png");
+            Navigate(window, "setup");
+            if (Field<ComboBox>(Field<object>(window, "live"), "gripSelector").SelectedIndex != 1)
+                throw new Exception("Guide and overview disagree about the selected controller");
+            Navigate(window, "overview");
+            var center = new StickCalibration(new(2048, 2048), new(1500, 1500), new(1500, 1500));
+            long sampleAt = Stopwatch.GetTimestamp();
+            using var stream = new InputStreamSession(timestamp: () => sampleAt);
+            using var pad = new ProbePad();
+            await using var pump = new ControllerInputPump(stream, pad, null, null, new(), settings,
+                [center, center], (frame, _, _) => controller.GetType().GetField("input", Private)!.SetValue(controller, frame),
+                () => { }, timestamp: () => sampleAt, grip: ControllerGrip.JoyPair);
+            controller.GetType().GetField("inputPump", Private)!.SetValue(controller, pump);
+            pump.ReceiveCompanion([0, 0x20, 8, 0, 7, 0, 8, 128], sampleAt);
+            pump.ReceiveNative([0, 0x14, 2, 0, 7, 0, 8, 128], sampleAt);
+            set(new(ConnectionPhase.Connected, "", null, 131, 80) { Output = GameOutputMode.Xbox }, controller.Input);
+            var live = Field<object>(window, "live");
+            var model = Field<ControllerFaceView>(live, "Model");
+            if (pad.Updates != 1 || selector.IsEnabled || !Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(model).Contains("Joy-Con") ||
+                Field<TextBlock>(live, "pairPower").Text != "左 80%   右 50%" || Field<TextBlock>(live, "rateTitle").Text != "合计回报率")
+                throw new Exception("Merged view should lock selection and show both batteries independently");
+            await Capture((FrameworkElement)window.Content, "joy-pair-connected.png");
+            Navigate(window, "mapping");
+            var rear = Field<object>(window, "rearEditor");
+            if (((Border)rear.GetType().GetProperty("View")!.GetValue(rear)!).Visibility != Visibility.Collapsed)
+                throw new Exception("Joy-Con 2 should not show Pro rear assignments");
+            Navigate(window, "test");
+            await Task.Delay(120);
+            if (Field<TextBlock>(Field<object>(window, "live"), "modelTitle").Text != ControllerGrip.JoyPair.Name())
+                throw new Exception("Test view still displays Pro");
+            await Capture((FrameworkElement)window.Content, "joy-pair-test.png");
+            Passed.Add("Joy-Con 2 selection, guide, paired view, separate batteries, mapping and tester");
+        } finally {
+            controller.GetType().GetField("inputPump", Private)!.SetValue(controller, null);
+            set(new(ConnectionPhase.Idle, ""), null);
+            Navigate(window, "overview");
+            selector.SelectedIndex = (int)old;
+            if (settings.Grip != old) throw new Exception("Could not switch back after stopping the pair");
+        }
+    }
+
     private static async Task CheckWindowsAsync(MainWindow window, ControllerService controller, AppSettings settings,
         ConnectionGuideView guide)
     {
@@ -377,6 +429,7 @@ internal static partial class Program
             var scale = root.XamlRoot.RasterizationScale;
             window.AppWindow.Resize(new((int)(width*scale), (int)(height*scale)));
             await Task.Delay(250);
+            CheckPreviewDisplay(window);
             Set(new(ConnectionPhase.Idle,""));
             await CheckRearMappingAsync(window, settings, Set, width);
             if (width == 600) {
@@ -470,6 +523,8 @@ internal static partial class Program
             Passed.Add($"Real {width} x {height} window with update available: guide, test, overview, search, repair, connected and paused CTAs visible and focusable");
         }
         Set(new(ConnectionPhase.Idle,"")); window.AppWindow.Resize(original);
+        await Task.Delay(250);
+        await CheckJoyPairAsync(window, controller, settings, Set);
         var timer = Field<DispatcherTimer>(window, "timer");
         if (window.AppWindow.Presenter is Microsoft.UI.Windowing.OverlappedPresenter presenter) {
             presenter.Minimize();

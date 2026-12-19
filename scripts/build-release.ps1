@@ -48,6 +48,19 @@ $ns2LicenseFolder = Join-Path $ns2Publish 'Licenses'
 Copy-Item -LiteralPath (Join-Path $ns2Root 'third_party\vigembus\LICENSE.txt') -Destination (Join-Path $ns2LicenseFolder 'ViGEmBus.txt') -Force
 Copy-Item -LiteralPath (Join-Path $ns2Root 'third_party\windows_sdk\LICENSE.rtf') -Destination (Join-Path $ns2LicenseFolder 'WindowsSDK.rtf') -Force
 
+$ns2RustCommit = (Get-Content -LiteralPath (Join-Path $ns2Root 'native\NS2ProCore.lock.json') -Raw | ConvertFrom-Json).commit
+$ns2RustCompiler = Join-Path $ns2Root '.tools\rust\bin\rustc.exe'
+if (-not (Test-Path -LiteralPath $ns2RustCompiler)) { $ns2RustCompiler = (Get-Command rustc -ErrorAction Stop).Source }
+$ns2RustDoc = Join-Path (& $ns2RustCompiler --print sysroot) 'share\doc\rust'
+$ns2RustNotice = @('COPYRIGHT-library.html','COPYRIGHT.html','COPYRIGHT') | ForEach-Object {
+    Join-Path $ns2RustDoc $_
+} | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+if (-not $ns2RustNotice) { throw 'Rust library copyright notices missing from the selected toolchain' }
+$ns2RustLicenses = Join-Path $ns2LicenseFolder 'Rust'
+New-Item -ItemType Directory -Path $ns2RustLicenses -Force | Out-Null
+Copy-Item -LiteralPath $ns2RustNotice -Destination $ns2RustLicenses
+Copy-Item -LiteralPath (Join-Path $ns2Root 'native\NS2ProCore\LICENSE') -Destination (Join-Path $ns2RustLicenses 'NS2ProCore.txt')
+
 # Preserve the license/notice documents shipped with every resolved NuGet dependency.
 $ns2NugetOutput = & $ns2Dotnet nuget locals global-packages --list --force-english-output
 $ns2Nuget = ($ns2NugetOutput -replace '^global-packages:\s*', '').Trim()
@@ -109,7 +122,7 @@ if (-not $SkipPackaging) {
 $ns2Inventory = @(Get-ReleaseInventory $ns2Publish)
 if ((& git -C $ns2Root rev-parse HEAD).Trim() -ne $ns2SourceCommit -or
     (-not $SkipPackaging -and [bool](& git -C $ns2Root status --porcelain))) { throw 'Sources changed during release build; rebuild from the reviewed commit' }
-[pscustomobject]@{ Version = $ns2Version; SourceCommit = $ns2SourceCommit; WorkingTreeDirty = $ns2DirtySource; Architecture = 'x64'; MinimumWindowsBuild = 19041; Files = @($ns2Inventory) } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $ns2Publish 'release-manifest.json') -Encoding utf8
+[pscustomobject]@{ Version = $ns2Version; SourceCommit = $ns2SourceCommit; RustCoreCommit = $ns2RustCommit; WorkingTreeDirty = $ns2DirtySource; Architecture = 'x64'; MinimumWindowsBuild = 19041; Files = @($ns2Inventory) } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $ns2Publish 'release-manifest.json') -Encoding utf8
 & (Join-Path $PSScriptRoot 'check-release.ps1') -PublishDirectory $ns2Publish -ReportDirectory $ns2ReportFolder
 $ns2Python = Join-Path $ns2Root '.venv\Scripts\python.exe'
 if (-not (Test-Path -LiteralPath $ns2Python)) { $ns2Python = (Get-Command python -ErrorAction Stop).Source }
@@ -130,4 +143,6 @@ Compress-Archive -LiteralPath (Get-ChildItem -LiteralPath $ns2Publish -Force).Fu
 $ns2Setup = Join-Path $ns2ReleaseFolder "NS2Pro-$ns2Version-win-x64-setup.exe"
 $ns2Outputs = @($ns2Setup, $ns2Zip) | ForEach-Object { [pscustomobject]@{ File = Split-Path -Leaf $_; Sha256 = (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash } }
 $ns2Outputs | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $ns2ReleaseFolder "NS2Pro-$ns2Version-checksums.json") -Encoding utf8
+$ns2Sums = @($ns2Outputs | ForEach-Object { $_.Sha256.ToLowerInvariant() + '  ' + $_.File })
+[IO.File]::WriteAllLines((Join-Path $ns2ReleaseFolder 'SHA256SUMS.txt'), [string[]]$ns2Sums, [Text.UTF8Encoding]::new($false))
 $ns2Outputs | Format-Table -AutoSize

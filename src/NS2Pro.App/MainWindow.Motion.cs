@@ -74,7 +74,7 @@ public sealed partial class MainWindow
         motionMetrics = Text("", 11, false, AppPalette.Muted);
         ToolTipService.SetToolTip(motionMetrics, "统计真实有效的体感样本，不是虚拟手柄发送频率，也不代表端到端延迟。");
         motionNextStep = Text("", 12, false, AppPalette.Muted);
-        motionSettingsLink = new HyperlinkButton { Content = "选择手柄类型", Padding = new(0), HorizontalAlignment = HorizontalAlignment.Left };
+        motionSettingsLink = new HyperlinkButton { Content = "选择游戏输出", Padding = new(0), HorizontalAlignment = HorizontalAlignment.Left };
         motionSettingsLink.Click += (_, _) => OpenOutputSettings();
         content.Children.Add(motionProgress); content.Children.Add(motionMessage); content.Children.Add(motionMetrics); content.Children.Add(motionNextStep); content.Children.Add(motionSettingsLink);
         return Card(content, 22);

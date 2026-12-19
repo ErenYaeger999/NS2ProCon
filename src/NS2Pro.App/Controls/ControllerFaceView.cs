@@ -12,11 +12,12 @@ using ShapePath = Microsoft.UI.Xaml.Shapes.Path;
 namespace NS2Pro.App.Controls;
 
 /// <summary>Editable native vector illustration based on the official NS2 Pro front view.</summary>
-public sealed class ControllerFaceView : UserControl, IDisposable
+public sealed partial class ControllerFaceView : UserControl, IDisposable
 {
     private readonly Dictionary<string, Key> keys = new();
-    private readonly TranslateTransform leftMovement = new(), rightMovement = new();
-    private readonly Ellipse leftRim, rightRim;
+    private TranslateTransform leftMovement = new(), rightMovement = new();
+    private Ellipse leftRim = null!, rightRim = null!;
+    private ControllerGrip grip;
     private readonly Brush accent = Solid(AppPalette.Accent), ink = Solid("BFC8CB");
     private readonly Brush keyFill = Gradient("41484C", "252C30");
     private readonly Brush shoulderFill = Gradient("D3D9DA", "9CA7AC");
@@ -28,6 +29,23 @@ public sealed class ControllerFaceView : UserControl, IDisposable
     {
         Height = 320;
         IsHitTestVisible = false;
+        BuildPro();
+    }
+
+    public void ShowGrip(ControllerGrip value)
+    {
+        if (value == grip) return;
+        grip = value;
+        keys.Clear();
+        leftMovement = new(); rightMovement = new();
+        updated = false;
+        if (value == ControllerGrip.JoyPair) BuildPair();
+        else BuildPro();
+        Update(previous);
+    }
+
+    private void BuildPro()
+    {
         var root = new Canvas { Width = 975, Height = 936 };
         var canvas = new Canvas { Width = 975, Height = 724 };
         Canvas.SetTop(canvas, 70); root.Children.Add(canvas);

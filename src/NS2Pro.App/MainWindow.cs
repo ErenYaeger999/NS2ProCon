@@ -69,6 +69,8 @@ public sealed partial class MainWindow : Window
 
     public MainWindow()
     {
+        var arguments = Environment.GetCommandLineArgs();
+        if (!AppSettings.IsPreview && arguments.Contains("--joy-pair")) settings.Grip = ControllerGrip.JoyPair;
         controller = new(settings, enhancement, OpenBluetoothDeviceAsync);
         Title = App.WindowTitle;
         ExtendsContentIntoTitleBar = true;
@@ -76,10 +78,26 @@ public sealed partial class MainWindow : Window
         var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
         try { powerNotifications = new(hwnd, controller.SetSystemSuspended); }
         catch (Exception error) { AppLog.Write("warn", error.Message); }
+        bool secondary = arguments.Contains("--secondary-display");
+        var display = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary);
+        if (secondary) {
+            // The WinRT vector view supports indexing but not IEnumerable on all runtimes.
+            var areas = DisplayArea.FindAll();
+            for (int i = 0; i < areas.Count; i++) {
+                var area = areas[i];
+                if (!area.IsPrimary) { display = area; break; }
+            }
+            if (display.IsPrimary && AppSettings.IsPreview) throw new InvalidOperationException("未找到副屏，已取消预览。");
+            secondary = !display.IsPrimary;
+        }
+        // Position the hidden window before measuring DPI or activating it.
+        var workArea = secondary ? display.OuterBounds : display.WorkArea;
+        if (secondary) AppWindow.MoveAndResize(new RectInt32(workArea.X + 10, workArea.Y + 10, 400, 300));
         double scale = Math.Max(1, NativeMethods.GetDpiForWindow(hwnd) / 96.0);
-        var workArea = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
         AppWindow.Resize(new SizeInt32(Math.Min((int)(1200 * scale), workArea.Width - (int)(40 * scale)), Math.Min((int)(870 * scale), workArea.Height - (int)(40 * scale))));
         AppWindow.Move(new PointInt32(workArea.X + (workArea.Width - AppWindow.Size.Width) / 2, workArea.Y + (workArea.Height - AppWindow.Size.Height) / 2));
+        if (secondary && AppSettings.IsPreview && DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).IsPrimary)
+            throw new InvalidOperationException("无法将预览窗口移至副屏。");
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "App.ico"));
         AppWindow.TitleBar.ButtonBackgroundColor = Colors.Transparent;
         AppWindow.TitleBar.ButtonInactiveBackgroundColor = Colors.Transparent;
@@ -165,6 +183,7 @@ public sealed partial class MainWindow : Window
                 settings.HasSeenConnectionGuide = true; SaveSettings();
             }
             SelectPage(showGuide ? "setup" : "overview");
+            tray?.Update(controller.Presentation, settings.Grip == ControllerGrip.JoyPair);
             AppLog.Write("info", $"{AppIdentity.DisplayName} v{AppVersion} 已启动 · WinUI 3");
             AppLog.Write("info", "运行位置：" + AppContext.BaseDirectory);
             if (settings.AutoStartConnection && !AppSettings.IsPreview) _ = SetTrayConnectionAsync(true);
@@ -177,13 +196,17 @@ public sealed partial class MainWindow : Window
     private static StackPanel Brand() => new() { Margin = new(20, 16, 0, 24), Spacing = 6,
         Children = { new Image { Width = 42, Height = 42, HorizontalAlignment = HorizontalAlignment.Left,
             Source = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage(new Uri(Path.Combine(AppContext.BaseDirectory, "Assets", "App.png"))) },
-            Text(AppIdentity.DisplayName, 18, true), Text("一只手柄，自在切换", 11, false, AppPalette.Muted) } };
+            Text(AppIdentity.DisplayName, 18, true), Text("主机与电脑，自在切换", 11, false, AppPalette.Muted) } };
 
     // Each page owns its visual tree for its entire lifetime. Never reparent focused buttons,
     // status elements, or a live preview while WinUI is processing navigation/focus events.
     private sealed class LiveControls
     {
         public Grid? metrics, deviceLine;
+        public ComboBox? gripSelector;
+        public TextBlock? modelTitle, rateTitle, pairPower;
+        public FrameworkElement? proPower;
+        public FrameworkElement? pairHint;
         public HyperlinkButton? dismissTip;
         public bool tipDismissed;
         public Button? openTest, sync, xboxRecovery, retry;
@@ -336,7 +359,7 @@ public sealed partial class MainWindow : Window
             if (!exiting && !ComponentsBusy) await controller.StartAsync(replaceController: true);
         } catch (Exception error) { await ShowInfoAsync("更换手柄未完成", error.Message); }
     }
-    private bool ComponentsBusy => PrerequisiteService.Installing || enhancement.Status.Busy || preparingEnhancement || changingBackendSettings;
+    private bool ComponentsBusy => installingUpdate || PrerequisiteService.Installing || enhancement.Status.Busy || preparingEnhancement || changingBackendSettings;
     private async Task BeginConnectionAsync()
     {
         if (exiting || !controller.Info.CanStart) return;
@@ -345,7 +368,7 @@ public sealed partial class MainWindow : Window
     }
     private async Task SetTrayConnectionAsync(bool connect)
     {
-        if (exiting) return;
+        if (exiting || installingUpdate) return;
         try {
             if (connect && (controller.Info.Remedy != ConnectionRemedy.None || controller.Presentation.RequiresSetup)) {
                 NativeMethods.ShowExisting(WinRT.Interop.WindowNative.GetWindowHandle(this)); Activate();
@@ -375,7 +398,7 @@ public sealed partial class MainWindow : Window
 
     private void UpdateStatus(ConnectionInfo info)
     {
-        tray?.Update(controller.Presentation);
+        tray?.Update(controller.Presentation, settings.Grip == ControllerGrip.JoyPair);
         if (!info.HasLink && cachedPages.TryGetValue("test", out var test)) test.Live.ClearTrails();
         bool refreshing = timer.IsEnabled;
         UpdateRefreshRate();
@@ -393,11 +416,23 @@ public sealed partial class MainWindow : Window
             badge.Foreground = Brush(state.Connected ? "146C48" : attention ? "925617" : "595F66");
             statusPill.Background = Brush(state.Connected ? "E3F4EB" : attention ? "FFF0DA" : "EDEEF0");
         }
+        if (live.gripSelector is { } selector) {
+            selector.SelectedIndex = (int)settings.Grip;
+            selector.IsEnabled = info.CanStart && !ComponentsBusy;
+        }
+        live.Model?.ShowGrip(settings.Grip);
+        if (live.modelTitle is { } modelTitle) modelTitle.Text = settings.Grip.Name();
         if (selectedPage == "setup") { connectionGuide?.Update(); return; }
         if (selectedPage == "settings") { RefreshAddressEditor(); UpdateEnhancementUi(); UpdateMotionOptions(); return; }
         if (live.layoutMode != state.Mode && live.renderLayout is not null) UpdateMappingSummary();
         live.mappingExample.Text = MappingExample();
-        if (selectedPage == "mapping") { rearEditor?.Refresh(); return; }
+        if (selectedPage == "mapping") {
+            bool pair = settings.Grip == ControllerGrip.JoyPair;
+            if (rearEditor is not null) rearEditor.View.Visibility = pair ? Visibility.Collapsed : Visibility.Visible;
+            if (live.pairHint is not null) live.pairHint.Visibility = pair ? Visibility.Visible : Visibility.Collapsed;
+            rearEditor?.Refresh();
+            return;
+        }
         connectButton.Content = state.PrimaryAction;
         connectButton.IsEnabled = info.CanStop || info.CanStart && !ComponentsBusy;
         if (selectedPage == "overview") UpdateOverview(state);
@@ -469,15 +504,16 @@ public sealed partial class MainWindow : Window
     private Task ShowInfoAsync(string heading, string description) => ShowDialogAsync(new ContentDialog { Title = heading,
         Content = description.Contains("SYNC", StringComparison.OrdinalIgnoreCase) ? (object)SyncHint.ForText(Text(description)) : description,
         CloseButtonText = "知道了" });
-    private async Task ExitAsync()
+    private async Task ExitAsync(bool forUpdate = false)
     {
-        if (exiting) return;
+        if (exiting || (installingUpdate && !forUpdate)) return;
         if (enhancement.Status.Phase == EnhancementPhase.InstallingDriver || PrerequisiteService.Installing) {
             if (PrerequisiteService.Installing) SelectPage("setup"); else OpenOutputSettings();
             await ShowInfoAsync("驱动正在安装", "请等待官方安装器完成后再退出，以便确认安装结果。电脑不会自动重启。"); return;
         }
         if (saveTimer.IsEnabled) SaveSettings();
         exiting = true;
+        if (!forUpdate) download?.Cancel();
         rearEditor?.Cancel();
         try { activeDialog?.Hide(); enhancement.Cancel(); await controller.StopAsync(); await enhancement.DisposeAsync(); timer.Stop(); tray?.Dispose(); exitAllowed = true; Close(); }
         catch (Exception error) {
@@ -488,7 +524,8 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private static Border Metric(string label, FrameworkElement value) => Card(new StackPanel { Spacing = 10, Children = { Text(label, 12, false, AppPalette.Muted), value } }, 14);
+    private static Border Metric(TextBlock heading, FrameworkElement value) =>
+        Card(new StackPanel { Spacing = 10, Children = { heading, value } }, 14);
     private static Border StickCard(string label, StickPlot plot, TextBlock values, TextBlock output, TextBlock offset) => Card(new StackPanel { Spacing = 8, Children = { Text(label, 15, true), plot, values, output, offset } }, 20);
     private static Border TriggerCard(string label, ProgressBar bar, TextBlock state) => Card(new StackPanel { Spacing = 12, Children = { Text(label, 13, true), bar, state } }, 20);
     private static Grid Columns(FrameworkElement first, FrameworkElement second, double a, double b, FrameworkElement? third = null)

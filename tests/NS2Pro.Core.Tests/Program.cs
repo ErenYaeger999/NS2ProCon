@@ -148,6 +148,7 @@ passed += await NativeHapticChecks.RunAsync();
 passed += await SwitchProChecks.RunAsync();
 passed += MotionChecks.Run();
 passed += await UpdateChecks.RunAsync();
+passed += await UpdateDownloadChecks.RunAsync();
 passed += await EnhancementChecks.RunAsync();
 passed += AudioDefaultChecks.Run();
 passed += AudioRefreshChecks.Run();

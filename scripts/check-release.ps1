@@ -9,10 +9,16 @@ $ns2Manifest = Get-Content -LiteralPath (Join-Path $ns2Directory 'release-manife
 Assert-ReleaseInventory $ns2Directory $ns2Manifest.Files
 $ns2Checks.Add("All $($ns2Manifest.Files.Count) payload files exactly match the inventory, sizes and SHA-256")
 $ns2Checks.Add('No personal settings, session logs, links or development files are shipped')
-foreach ($ns2Required in @('NS2Pro.exe','NS2Pro.dll','NS2Pro.Core.dll','NS2Pro.pri','NS2Pro.runtimeconfig.json','hostfxr.dll','coreclr.dll','Microsoft.UI.Xaml.dll','Microsoft.WindowsAppRuntime.dll','LICENSE.txt','ViGEmClient.dll','Assets\App.ico','Assets\App.png','Assets\App.svg','Licenses\ViGEmClient.txt','Licenses\vgamepad.txt','Licenses\ViGEmBus.txt','Licenses\WindowsSDK.rtf','Licenses\Packages\microsoft.netcore.app.runtime.win-x64\LICENSE.TXT','Prerequisites\manifest.json','使用说明.txt')) {
+foreach ($ns2Required in @('NS2Pro.exe','NS2Pro.dll','NS2Pro.Core.dll','ns2pro_core.dll','NS2Pro.pri','NS2Pro.runtimeconfig.json','hostfxr.dll','coreclr.dll','Microsoft.UI.Xaml.dll','Microsoft.WindowsAppRuntime.dll','LICENSE.txt','ViGEmClient.dll','Assets\App.ico','Assets\App.png','Assets\App.svg','Licenses\ViGEmClient.txt','Licenses\vgamepad.txt','Licenses\ViGEmBus.txt','Licenses\WindowsSDK.rtf','Licenses\Packages\microsoft.netcore.app.runtime.win-x64\LICENSE.TXT','Prerequisites\manifest.json','使用说明.txt')) {
     if (-not (Test-Path -LiteralPath (Join-Path $ns2Directory $ns2Required) -PathType Leaf)) { throw "Missing release file: $ns2Required" }
 }
 $ns2Checks.Add('Required app, runtime, resource, driver and license files are present')
+if ($ns2Manifest.RustCoreCommit -notmatch '^[0-9a-f]{40}$' -or
+    -not (Test-Path -LiteralPath (Join-Path $ns2Directory 'Licenses\Rust\NS2ProCore.txt') -PathType Leaf) -or
+    -not (Get-ChildItem -LiteralPath (Join-Path $ns2Directory 'Licenses\Rust') -Filter 'COPYRIGHT*' -File)) {
+    throw 'Missing Rust core revision or notices'
+}
+$ns2Checks.Add('Rust core DLL, revision and library notices are present')
 foreach ($ns2CryptoFile in @('NaCl.Core.dll', 'Licenses\NaCl.Core.txt')) {
     if (-not (Test-Path -LiteralPath (Join-Path $ns2Directory $ns2CryptoFile) -PathType Leaf)) { throw "Missing managed crypto dependency or MIT license: $ns2CryptoFile" }
 }

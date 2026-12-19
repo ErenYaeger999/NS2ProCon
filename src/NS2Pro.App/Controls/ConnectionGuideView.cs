@@ -19,7 +19,7 @@ public sealed class ConnectionGuideView : UserControl
     private readonly TextBlock operation = Label("", 13);
     private readonly TextBlock connectionStatus = Label("", 14);
     private readonly TextBlock outputHelp = Label("", 14, true, AppPalette.Text);
-    private readonly HyperlinkButton chooseOutput = new() { Content = "选择手柄类型", Padding = new(0) };
+    private readonly HyperlinkButton chooseOutput = new() { Content = "选择游戏输出", Padding = new(0) };
     private readonly Button refresh = new() { Content = "重新检查" };
     private readonly Button driver = new() { Content = "安装 Xbox 驱动" };
     private readonly Button repair = new() { Content = "检查输出组件" };
@@ -36,7 +36,7 @@ public sealed class ConnectionGuideView : UserControl
     internal Func<GameOutputMode, Task<EnvironmentReport>> CheckEnvironment { get; set; } = mode => PrerequisiteService.CheckAsync(mode);
 
     public ConnectionGuideView(ControllerService controller, Action openTest, Action openSettings,
-        Func<Task> startConnection, Func<Task> replaceController)
+        Func<Task> startConnection, Func<Task> replaceController, ComboBox gripSelector)
     {
         this.controller = controller;
         details.Content = checks; details.Header = environmentStatus;
@@ -58,7 +58,7 @@ public sealed class ConnectionGuideView : UserControl
         var env = new StackPanel { Spacing = 10, Children = { outputRow, summary, actions, operation } };
         start.Style = test.Style = (Style)Application.Current.Resources["AccentButtonStyle"];
         var steps = new StackPanel { Spacing = 12, Children = {
-            Label("无线连接到 PC", 19, true, AppPalette.Text), connectionStatus,
+            gripSelector, connectionStatus,
             new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Children = { start, test, stop, sync } }
         } };
         var tips = new StackPanel { Spacing = 10, Children = {
@@ -165,7 +165,7 @@ public sealed class ConnectionGuideView : UserControl
         repair.Style = (Style)Application.Current.Resources[usable ? "DefaultButtonStyle" : "AccentButtonStyle"];
         repair.IsEnabled = !busy;
         chooseOutput.IsEnabled = !busy;
-        chooseOutput.Content = info.IsActive ? "查看输出设置" : "选择手柄类型";
+        chooseOutput.Content = info.IsActive ? "查看输出设置" : "选择游戏输出";
         bluetooth.Visibility = report?.Bluetooth.Ready == false || info.Remedy == ConnectionRemedy.Bluetooth ? Visibility.Visible : Visibility.Collapsed;
         refresh.IsEnabled = !checking && !busy;
         driver.IsEnabled = !info.IsActive && !busy && !AppSettings.IsPreview;
@@ -176,6 +176,8 @@ public sealed class ConnectionGuideView : UserControl
         stop.Visibility = info.IsActive ? Visibility.Visible : Visibility.Collapsed;
         stop.IsEnabled = info.CanStop; stop.Content = info.ActionText;
         test.Visibility = state.Connected ? Visibility.Visible : Visibility.Collapsed;
+        bool pair = controller.Grip == ControllerGrip.JoyPair;
+        SyncHint.SetDevice(sync, pair);
         sync.Visibility = start.IsEnabled || info.Phase == ConnectionPhase.Searching ? Visibility.Visible : Visibility.Collapsed;
         discover.IsEnabled = start.IsEnabled || !busy && info.Phase == ConnectionPhase.Searching;
         connectionStatus.Text = state.Connected ? "✓  已收到输入。回到 NS2 前先断开 PC，再按 HOME。" :
@@ -186,6 +188,7 @@ public sealed class ConnectionGuideView : UserControl
                 canPrepare && state.Nintendo ? "请先检查 Nintendo 输出组件。检测通过后即可连接。" :
                 "请先解决上方提示的问题，再重新检查。" :
             info.Phase == ConnectionPhase.Error ? info.Message :
+            pair ? $"1   从主机取下左右手柄，点击「{start.Content}」。\n2   {controller.Grip.SyncInstructions()}" :
             $"1   拔掉 USB 线，点击「{start.Content}」。\n2   长按顶部 SYNC 小圆键，直到指示灯循环闪烁。";
         outputHelp.Text = state.OutputSummary;
     }

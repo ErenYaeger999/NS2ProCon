@@ -46,6 +46,11 @@ public sealed class AppSettings
     public bool SwitchMotionEnabled { get { lock (stateGate) return field; } set { lock (stateGate) field = value; } } = true;
     public bool DualSenseMotionEnabled { get { lock (stateGate) return field; } set { lock (stateGate) field = value; } } = true;
     public MotionCalibrationProfile? MotionCalibration { get { lock (stateGate) return field; } set { lock (stateGate) field = value; } }
+    public ControllerGrip Grip { get { lock (stateGate) return field; } set { lock (stateGate) field = value; } }
+    public string JoyLeftAddress { get { lock (stateGate) return field; } set { lock (stateGate) field = value; } } = "";
+    public string JoyRightAddress { get { lock (stateGate) return field; } set { lock (stateGate) field = value; } } = "";
+    public MotionCalibrationProfile? JoyPairCalibration { get; set; }
+
     public string LastControllerAddress {
         get { lock (stateGate) return field; }
         set { lock (stateGate) { field = value; addressRevision++; } }
@@ -79,14 +84,26 @@ public sealed class AppSettings
         Deadzone = double.IsFinite(Deadzone) ? Math.Clamp(Deadzone, 0, .3) : .06;
         RumbleStrength = double.IsFinite(RumbleStrength) ? Math.Clamp(RumbleStrength, 0, 1) : .65;
         ViiperPort = Math.Clamp(ViiperPort, 1024, 65535);
-        LastControllerAddress = (LastControllerAddress ?? "").Trim().ToUpperInvariant();
-        if (LastControllerAddress.Length > 0 && !System.Text.RegularExpressions.Regex.IsMatch(LastControllerAddress, "^([0-9A-F]{2}:){5}[0-9A-F]{2}$"))
-            LastControllerAddress = "";
-        if (MotionCalibration is { } calibration) {
-            var address = (calibration.Address ?? "").Trim().ToUpperInvariant();
-            MotionCalibration = System.Text.RegularExpressions.Regex.IsMatch(address, "^([0-9A-F]{2}:){5}[0-9A-F]{2}$") && MotionProtocol.ValidCalibration(calibration.Bias)
-                ? calibration with { Address = address } : null;
-        }
+        if (!Enum.IsDefined(Grip)) Grip = ControllerGrip.Pro;
+        LastControllerAddress = NormalizeAddress(LastControllerAddress);
+        JoyLeftAddress = NormalizeAddress(JoyLeftAddress);
+        JoyRightAddress = NormalizeAddress(JoyRightAddress);
+        if (JoyLeftAddress == JoyRightAddress) JoyRightAddress = "";
+        MotionCalibration = ValidProfile(MotionCalibration);
+        JoyPairCalibration = ValidProfile(JoyPairCalibration);
+    }
+
+    private static string NormalizeAddress(string? value)
+    {
+        var address = (value ?? "").Trim().ToUpperInvariant();
+        return System.Text.RegularExpressions.Regex.IsMatch(address, "^([0-9A-F]{2}:){5}[0-9A-F]{2}$") ? address : "";
+    }
+
+    private static MotionCalibrationProfile? ValidProfile(MotionCalibrationProfile? calibration)
+    {
+        var address = NormalizeAddress(calibration?.Address);
+        return address.Length > 0 && calibration is not null && MotionProtocol.ValidCalibration(calibration.Bias)
+            ? calibration with { Address = address } : null;
     }
 
     public static AppSettings Load() => Load(FilePath);
@@ -170,8 +187,32 @@ public sealed class AppSettings
 
     internal void SaveAddress(string address) => Persist(copy => copy.LastControllerAddress = address);
 
-    internal void SaveCalibration(string mac, MotionVector bias) =>
-        Persist(copy => copy.MotionCalibration = new(mac, bias));
+    internal void RememberJoyCons(string right, string left)
+    {
+        lock (stateGate) {
+            JoyLeftAddress = left;
+            JoyRightAddress = right;
+            HasCompletedFirstConnection = true;
+        }
+        Save();
+    }
+
+    internal MotionCalibrationProfile? CalibrationFor(ControllerGrip grip)
+    {
+        lock (stateGate) return grip switch {
+            ControllerGrip.JoyPair => JoyPairCalibration,
+            _ => MotionCalibration
+        };
+    }
+
+    internal void SaveCalibration(string mac, MotionVector bias, ControllerGrip grip = ControllerGrip.Pro) =>
+        Persist(copy => {
+            var profile = new MotionCalibrationProfile(mac, bias);
+            switch (grip) {
+                case ControllerGrip.JoyPair: copy.JoyPairCalibration = profile; break;
+                default: copy.MotionCalibration = profile; break;
+            }
+        });
 
     public void Save() => Persist(null);
 
@@ -208,19 +249,28 @@ internal static class AtomicFile
 public static class AppLog
 {
     private static readonly object Gate = new();
+    internal const int MaxBytes = 2_000_000;
+    private const int MaxEntryChars = 8192;
     public static string FilePath => Path.Combine(AppSettings.DataDirectory, "session.log");
     public static event Action<string>? LineWritten;
     public static void Write(string level, string text)
     {
         var line = $"{DateTimeOffset.Now:HH:mm:ss}  {level.ToUpperInvariant(),-5}  {text}";
+        if (line.Length > MaxEntryChars) line = line[..MaxEntryChars] + "…";
         lock (Gate) {
             try {
                 Directory.CreateDirectory(AppSettings.DataDirectory);
-                if (File.Exists(FilePath) && new FileInfo(FilePath).Length > 2_000_000)
-                    File.Move(FilePath, FilePath + ".previous", true);
-                File.AppendAllText(FilePath, line + Environment.NewLine);
+                Append(FilePath, line);
             } catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
         }
         LineWritten?.Invoke(line);
+    }
+
+    internal static void Append(string path, string line)
+    {
+        string entry = line + Environment.NewLine;
+        if (File.Exists(path) && new FileInfo(path).Length + System.Text.Encoding.UTF8.GetByteCount(entry) > MaxBytes)
+            File.Move(path, path + ".previous", true);
+        File.AppendAllText(path, entry);
     }
 }

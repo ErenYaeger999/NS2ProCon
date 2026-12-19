@@ -7,14 +7,20 @@ using System.Text.RegularExpressions;
 namespace NS2Pro.App.Services;
 
 public enum UpdateCheckState { Current, Available, Unavailable }
-public sealed record UpdateCheckResult(UpdateCheckState State, string? LatestVersion = null, string? Detail = null);
+public sealed record UpdateCheckResult(UpdateCheckState State, string? LatestVersion = null, string? Detail = null)
+{
+    internal string? Tag { get; init; }
+    internal string? Digest { get; init; }
+    internal long? Bytes { get; init; }
+    internal bool InvalidAsset { get; init; }
+}
 
 /// <summary>Read-only public release check; downloads and installation remain user initiated.</summary>
-public sealed class UpdateService(HttpClient? client = null)
+public sealed partial class UpdateService(HttpClient? client = null)
 {
     public const string ReleasesUrl = "https://github.com/ErenYaeger999/NS2ProCon/releases/latest";
     private const string ApiUrl = "https://api.github.com/repos/ErenYaeger999/NS2ProCon/releases/latest";
-    private static readonly HttpClient SharedClient = new(new HttpClientHandler { AllowAutoRedirect = false }) {
+    private static readonly HttpClient SharedClient = new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false }) {
         Timeout = TimeSpan.FromSeconds(10), MaxResponseContentBufferSize = 256 * 1024
     };
     private long apiRetryAfter;
@@ -109,7 +115,9 @@ public sealed class UpdateService(HttpClient? client = null)
                 !root.TryGetProperty("prerelease", out var prerelease) || prerelease.ValueKind != JsonValueKind.False ||
                 !root.TryGetProperty("tag_name", out var tag) || tag.ValueKind != JsonValueKind.String)
                 return new(UpdateCheckState.Unavailable);
-            return Compare(tag.GetString()!, current);
+            var result = Compare(tag.GetString()!, current);
+            return result.State == UpdateCheckState.Available && root.TryGetProperty("assets", out var assets)
+                ? WithAsset(result, assets) : result;
         } catch (InvalidOperationException) {
             // JsonDocument can parse a lone surrogate escape that GetString cannot decode.
             return new(UpdateCheckState.Unavailable);
@@ -123,7 +131,7 @@ public sealed class UpdateService(HttpClient? client = null)
             !Version.TryParse(value.TrimStart('v', 'V'), out var latest)) return new(UpdateCheckState.Unavailable);
         latest = Normalize(latest);
         return new(latest > Normalize(current) ? UpdateCheckState.Available : UpdateCheckState.Current,
-            latest.ToString(latest.Revision == 0 ? 3 : 4));
+            latest.ToString(latest.Revision == 0 ? 3 : 4)) { Tag = value };
     }
 
     private static Version Normalize(Version value) => new(value.Major, value.Minor, Math.Max(0, value.Build), Math.Max(0, value.Revision));

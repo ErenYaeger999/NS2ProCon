@@ -77,13 +77,14 @@ public sealed partial class MainWindow
         if (connectButton.Style != style) connectButton.Style = style;
         statusText.Text = info.Phase switch {
             ConnectionPhase.Idle when state.RequiresSetup => "连接前请先检查 Nintendo 输出组件。",
+            ConnectionPhase.Idle when settings.Grip == ControllerGrip.JoyPair => "点击「连接手柄」，再长按两只手柄侧边的 SYNC 键。",
             ConnectionPhase.Idle => "先拔掉 USB 线，点击「连接手柄」，再长按顶部 SYNC 键。",
             ConnectionPhase.Connected when state.Fallback => ConnectionPresentation.FallbackMessage,
             ConnectionPhase.Connected => "",
             _ => info.Message
         };
         statusText.Visibility = statusText.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
-        testReadout?.ShowConnection(state, settings.LayoutFor(state.Mode));
+        testReadout?.ShowConnection(state, settings.LayoutFor(state.Mode), settings.Grip);
     }
 
     private FrameworkElement BuildInputPanel()
@@ -92,7 +93,7 @@ public sealed partial class MainWindow
         var model = controllerView;
         testReadout = new TestReadout(() => SelectPage("mapping"));
         var readings = testReadout;
-        var name = Text("Switch 2 Pro Controller", 18, true);
+        var name = live.modelTitle = Text(settings.Grip.Name(), 18, true);
         var legend = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center,
             Children = { new Border { Width = 8, Height = 8, CornerRadius = new(4), Background = Brush(AppPalette.Accent) },
                 Text("按下时高亮", 12, false, AppPalette.Muted) } };
@@ -180,6 +181,7 @@ public sealed partial class MainWindow
         public Grid Panel { get; } = new() { RowSpacing = 14 };
         public TextBlock CompactStats { get; } = Text("", 12, false, AppPalette.Muted);
         public TextBlock CompactKeys { get; } = Text("", 13, true);
+        private readonly TextBlock rateTitle = Text("回报率", 12, false, AppPalette.Muted);
         private readonly TextBlock rate = Text("—", 23, true);
         private readonly TextBlock reports = Text("—", 23, true);
         private readonly TextBlock source = Text("等待连接", 12, false, AppPalette.Muted);
@@ -208,17 +210,18 @@ public sealed partial class MainWindow
             Panel.RowDefinitions.Add(new() { Height = new(1, GridUnitType.Star) });
             var metrics = new Grid { ColumnSpacing = 15 };
             metrics.ColumnDefinitions.Add(new()); metrics.ColumnDefinitions.Add(new());
-            StackPanel Metric(string label, TextBlock value) => new() { Spacing = 3,
-                Children = { Text(label, 12, false, AppPalette.Muted), value } };
-            metrics.Children.Add(Metric("回报率", rate));
-            var counts = Metric("累计报告", reports);
+            metrics.Children.Add(new StackPanel { Spacing = 3, Children = { rateTitle, rate } });
+            var counts = new StackPanel { Spacing = 3, Children = { Text("本次接收", 12, false, AppPalette.Muted), reports } };
+            const string reportHint = "本次连接收到的输入报告总数。只累计次数，原始报告不会写入硬盘。";
+            ToolTipService.SetToolTip(counts, reportHint);
+            ToolTipService.SetToolTip(CompactStats, reportHint);
             Grid.SetColumn(counts, 1); metrics.Children.Add(counts);
             source.VerticalAlignment = VerticalAlignment.Center;
             Panel.Children.Add(Card(new StackPanel { Spacing = 18, Children = {
                 ConnectionRow(Text("实时输入", 17, true), source), metrics } }, 20));
 
             layout.Click += (_, _) => openMapping();
-            ToolTipService.SetToolTip(layout, "查看按键映射和背键设置");
+            ToolTipService.SetToolTip(layout, "查看按键映射");
             var values = new Grid { RowSpacing = 12 };
             void AddRow(FrameworkElement row, bool expand = false) {
                 Grid.SetRow(row, values.RowDefinitions.Count);
@@ -248,15 +251,17 @@ public sealed partial class MainWindow
             Compact = false;
         }
 
-        public void ShowConnection(ConnectionPresentation view, ButtonLayout preset)
+        public void ShowConnection(ConnectionPresentation view, ButtonLayout preset, ControllerGrip grip)
         {
+            bool pair = grip == ControllerGrip.JoyPair;
+            rateTitle.Text = pair ? "合计回报率" : "回报率";
             var info = view.Info;
             mode = view.Mode;
             source.Text = view.Connected ? "正在接收" : view.PhaseLabel;
             string hz = view.Connected ? $"{info.Hertz:F1} Hz" : "—";
             rate.Text = hz;
             reports.Text = view.Connected ? $"{info.Reports:N0}" : "—";
-            CompactStats.Text = view.Connected ? $"{hz}  ·  {info.Reports:N0} 份报告" : "等待输入";
+            CompactStats.Text = view.Connected ? $"{(pair ? "合计 " : "")}{hz}  ·  {info.Reports:N0} 份报告" : "等待输入";
             outputName.Text = mode switch {
                 GameOutputMode.Switch2Pro => "Switch 2 Pro",
                 GameOutputMode.DualSenseExperimental => "DualSense",

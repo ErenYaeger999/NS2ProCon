@@ -4,7 +4,7 @@ Xbox 360 使用 ViGEmBus。选择 PlayStation DualSense 或 Nintendo Switch 2 Pr
 
 ## 使用流程
 
-1. 断开 PC 连接，在「连接指南」或「连接总览」点「选择手柄类型」，然后选择 PlayStation 或 Nintendo。
+1. 断开 PC 连接，在「连接指南」或「连接总览」点「选择游戏输出」，然后选择 PlayStation 或 Nintendo。
 2. 应用先检查已有组件，缺少时才提供安装按钮。仅缺 VIIPER 约 4 MB，缺 USBIP 驱动约 33 MB，两者都缺约 37 MB。驱动安装需要管理员确认，可能短暂重连 USB 设备，请先完成文件传输。
 3. 若安装了驱动，保存工作并重启电脑。重新打开应用即可继续检测。
 4. 连接手柄，等到「已连接」再启动游戏。连接期间手柄类型固定，切换前需断开。

@@ -3,6 +3,7 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using NS2Pro.App.Services;
+using NS2Pro.Core;
 
 namespace NS2Pro.App;
 
@@ -47,14 +48,16 @@ public sealed partial class MainWindow
         public void Refresh(ConnectionInfo info, string status)
         {
             // A fallback changes the current connection, never the saved preference.
-            bool requested = supported && owner.settings.HighReportRate;
-            Toggle.IsEnabled = supported && info.CanStart && !owner.exiting;
+            bool pair = owner.settings.Grip == ControllerGrip.JoyPair;
+            bool requested = supported && !pair && owner.settings.HighReportRate;
+            Toggle.IsEnabled = supported && !pair && info.CanStart && !owner.exiting;
             if (Toggle.IsOn != requested) {
                 updating = true;
                 try { Toggle.IsOn = requested; }
                 finally { updating = false; }
             }
-            string message = !supported ? "当前系统不支持调整蓝牙连接间隔，使用标准模式。" :
+            string message = pair ? "Joy-Con 2 使用标准蓝牙间隔，回报率显示两只手柄合计值。" :
+                !supported ? "当前系统不支持调整蓝牙连接间隔，使用标准模式。" :
                 info.CanStart ? "尝试将蓝牙间隔缩短至 7.5 ms，可能增加耗电。未提速或不稳定时自动回退。" :
                 info.Phase == ConnectionPhase.Stopping ? "正在断开，断开后可更改。" :
                 !string.IsNullOrWhiteSpace(status) ? status :

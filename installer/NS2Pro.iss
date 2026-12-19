@@ -23,6 +23,7 @@ AppContact=945558278@qq.com
 DefaultDirName={autopf}\{#AppDisplayName}
 DefaultGroupName={#AppDisplayName}
 DisableProgramGroupPage=yes
+ShowLanguageDialog=no
 ; Stable AppId + these options update an existing installation in place.
 UsePreviousAppDir=yes
 DisableDirPage=auto
@@ -42,11 +43,14 @@ Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
 AppMutex=Local\NS2Pro.NativeApp
+SetupMutex=Local\NS2Pro.Installer
+Uninstallable=not PortableUpdate
+CreateUninstallRegKey=not PortableUpdate
 CloseApplications=no
 RestartApplications=no
 UsePreviousTasks=yes
 UninstallDisplayName={#AppDisplayName}
-InfoBeforeFile=install-info.txt
+DisableReadyPage=no
 
 [Languages]
 Name: "chinesesimplified"; MessagesFile: "ChineseSimplified.isl"
@@ -61,21 +65,37 @@ Source: "{#PublishDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs
 Source: "{#PublishDir}\Prerequisites\ViGEmBus_1.22.0_x64_x86_arm64.exe"; Flags: dontcopy
 
 [Icons]
-Name: "{autoprograms}\{#AppDisplayName}"; Filename: "{app}\NS2Pro.exe"; WorkingDir: "{app}"
-Name: "{autodesktop}\{#AppDisplayName}"; Filename: "{app}\NS2Pro.exe"; WorkingDir: "{app}"; Tasks: desktopicon
+Name: "{autoprograms}\{#AppDisplayName}"; Check: not PortableUpdate; Filename: "{app}\NS2Pro.exe"; WorkingDir: "{app}"
+Name: "{autodesktop}\{#AppDisplayName}"; Check: not PortableUpdate; Filename: "{app}\NS2Pro.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [InstallDelete]
 #include "obsolete-files.iss"
-Type: files; Name: "{autoprograms}\NS2 Pro.lnk"
-Type: files; Name: "{autodesktop}\NS2 Pro 无线连接 PC.lnk"
+Type: files; Check: not PortableUpdate; Name: "{autoprograms}\NS2 Pro.lnk"
+Type: files; Check: not PortableUpdate; Name: "{autodesktop}\NS2 Pro 无线连接 PC.lnk"
 
 [Run]
 Filename: "{app}\NS2Pro.exe"; Description: "打开{#AppDisplayName}，开始连接手柄"; Flags: nowait postinstall skipifsilent runasoriginaluser; Check: CanLaunch
+Filename: "{app}\NS2Pro.exe"; Flags: nowait runasoriginaluser; Check: RestartAfterUpdate
 
 [Code]
 var
   DriverNeedsRestart: Boolean;
   UpdatingExistingInstall: Boolean;
+
+function PortableUpdate: Boolean;
+begin
+  Result := ExpandConstant('{param:NS2PORTABLE|0}') = '1';
+end;
+
+function ClientUpdate: Boolean;
+begin
+  Result := ExpandConstant('{param:NS2UPDATE|}') <> '';
+end;
+
+function RestartAfterUpdate: Boolean;
+begin
+  Result := ClientUpdate and WizardSilent and not DriverNeedsRestart;
+end;
 
 procedure InitializeWizard;
 var
@@ -84,7 +104,7 @@ var
 begin
   UninstallKey := 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{{#AppGuid}}_is1';
   if IsAdminInstallMode then RootKey := HKLM64 else RootKey := HKCU64;
-  UpdatingExistingInstall := RegKeyExists(RootKey, UninstallKey);
+  UpdatingExistingInstall := not PortableUpdate and RegKeyExists(RootKey, UninstallKey);
 end;
 
 function ShouldSkipPage(PageID: Integer): Boolean;
@@ -116,15 +136,67 @@ begin
     (InstalledCode > IncomingCode);
 end;
 
+function OpenEvent(Access: Cardinal; Inherit: Boolean; Name: String): THandle;
+  external 'OpenEventW@kernel32.dll stdcall';
+function SetEvent(Handle: THandle): Boolean;
+  external 'SetEvent@kernel32.dll stdcall';
+function OpenProcess(Access: Cardinal; Inherit: Boolean; Id: Cardinal): THandle;
+  external 'OpenProcess@kernel32.dll stdcall';
+function WaitForSingleObject(Handle: THandle; Timeout: Cardinal): Cardinal;
+  external 'WaitForSingleObject@kernel32.dll stdcall';
+function CloseHandle(Handle: THandle): Boolean;
+  external 'CloseHandle@kernel32.dll stdcall';
+
+{ Notify only the requesting client. Never terminate it or install while its DLLs are in use. }
+function WaitForClient: Boolean;
+var
+  Request, Dir, Key: String;
+  Pid, RootKey: Integer;
+  Ready, Parent: THandle;
+begin
+  Result := False;
+  Request := ExpandConstant('{param:NS2UPDATE|}');
+  Pid := StrToIntDef(ExpandConstant('{param:NS2PID|0}'), 0);
+  if not WizardSilent or (Length(Request) <> 32) or (Pid <= 0) or
+     CheckForMutexes('Local\NS2Pro.Installer') then exit;
+  if PortableUpdate then begin
+    Dir := ExpandConstant('{param:DIR|}');
+    if IsAdminInstallMode or (Dir = '') or not FileExists(AddBackslash(Dir) + 'release-manifest.json') or
+       not FileExists(AddBackslash(Dir) + 'NS2Pro.exe') or FileExists(AddBackslash(Dir) + 'unins000.dat') then exit;
+  end else begin
+    Key := 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{{#AppGuid}}_is1';
+    if IsAdminInstallMode then RootKey := HKLM64 else RootKey := HKCU64;
+    if not RegQueryStringValue(RootKey, Key, 'InstallLocation', Dir) or
+       not FileExists(AddBackslash(Dir) + 'NS2Pro.exe') then exit;
+  end;
+  Parent := OpenProcess($00100000, False, Pid);
+  if Parent = 0 then exit;
+  try
+    Ready := OpenEvent($0002, False, 'Local\NS2Pro.Update.' + Request);
+    if Ready = 0 then exit;
+    try
+      if not SetEvent(Ready) then exit;
+      Result := WaitForSingleObject(Parent, 60000) = 0;
+    finally
+      CloseHandle(Ready);
+    end;
+  finally
+    CloseHandle(Parent);
+  end;
+end;
+
 function InitializeSetup: Boolean;
 var
   PreviousVersion: String;
 begin
-  if HasNewerVersion(HKLM64, PreviousVersion) or HasNewerVersion(HKCU64, PreviousVersion) then begin
+  Result := False;
+  if PortableUpdate and not ClientUpdate then exit;
+  if not PortableUpdate and (HasNewerVersion(HKLM64, PreviousVersion) or HasNewerVersion(HKCU64, PreviousVersion)) then begin
     Result := False;
     SuppressibleMsgBox('已安装更高版本 v' + PreviousVersion + '，本安装包不会降级覆盖。若确需回退，请先卸载当前版本；个人设置会保留。', mbInformation, MB_OK, IDOK);
     exit;
   end;
+  if ClientUpdate and not WaitForClient then exit;
   Result := not CheckForMutexes('Local\NS2Pro.NativeApp');
   if not Result then
     SuppressibleMsgBox('请先退出{#AppDisplayName}，再运行安装包。如果关闭窗口后仍在后台运行，请从右下角托盘菜单选择「断开并退出」。', mbInformation, MB_OK, IDOK);
@@ -133,7 +205,7 @@ end;
 function OfferXboxDriver: Boolean;
 begin
   { Updates skip the task page. Never add a shared driver without a visible choice. }
-  Result := not UpdatingExistingInstall and not RegKeyExists(HKLM64, 'SYSTEM\CurrentControlSet\Services\ViGEmBus');
+  Result := not ClientUpdate and not UpdatingExistingInstall and not RegKeyExists(HKLM64, 'SYSTEM\CurrentControlSet\Services\ViGEmBus');
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
@@ -143,6 +215,12 @@ var
   Started: Boolean;
 begin
   Result := '';
+  if ClientUpdate then begin
+    if PortableUpdate and (CompareText(RemoveBackslashUnlessRoot(ExpandConstant('{app}')),
+        RemoveBackslashUnlessRoot(ExpandConstant('{param:DIR|}'))) <> 0) then Result := '便携版更新目录不匹配。';
+    if not PortableUpdate and not UpdatingExistingInstall then Result := '未找到原安装目录。';
+    exit;
+  end;
   if not OfferXboxDriver or not WizardIsTaskSelected('xboxdriver') then exit;
   WizardForm.PreparingLabel.Caption := '正在安装 Xbox 360 驱动，请稍候…';
   ExtractTemporaryFile('ViGEmBus_1.22.0_x64_x86_arm64.exe');

@@ -39,34 +39,8 @@ public static class DualSenseWire
         return header[5];
     }
 
-    public static byte[] Input(XboxReport report, MotionState? motion = null)
-    {
-        var result = new byte[33];
-        result[0] = Axis(report.LeftX); result[1] = Axis(-report.LeftY);
-        result[2] = Axis(report.RightX); result[3] = Axis(-report.RightY);
-        uint buttons = 0;
-        foreach (var (source, target) in new (ushort, uint)[] {
-            (0x1000,0x20),(0x2000,0x40),(0x4000,0x10),(0x8000,0x80),
-            (0x100,0x100),(0x200,0x200),(0x20,0x1000),(0x10,0x2000),(0x40,0x4000),(0x80,0x8000) })
-            if ((report.Buttons & source) != 0) buttons |= target;
-        if (report.LeftTrigger > 0) buttons |= 0x400;
-        if (report.RightTrigger > 0) buttons |= 0x800;
-        BinaryPrimitives.WriteUInt32LittleEndian(result.AsSpan(4), buttons);
-        result[8] = (byte)(report.Buttons & 15);
-        result[9] = report.LeftTrigger; result[10] = report.RightTrigger;
-        // Calibrated canonical VIIPER units; feature 0x05 already describes this scale.
-        // A missing/expired IMU must not replay angular velocity. Retain the last gravity
-        // vector when available; a newly created flat/resting device has +Y proper acceleration.
-        var gyro = motion?.Gyroscope ?? default;
-        var accel = motion?.Acceleration ?? new MotionVector(0, 1, 0);
-        foreach (var (offset, value) in new[] { (21, gyro.X), (23, gyro.Y), (25, gyro.Z),
-            (27, accel.X), (29, accel.Y), (31, accel.Z) })
-            BinaryPrimitives.WriteInt16LittleEndian(result.AsSpan(offset), double.IsFinite(value) ?
-                (short)Math.Clamp(Math.Round(value * (offset < 27 ? 16 : 8192)), short.MinValue, short.MaxValue) : (short)0);
-        // Touch, microphone and speaker input remain absent.
-        return result;
-    }
-    private static byte Axis(int value) => unchecked((byte)(sbyte)Math.Clamp((int)Math.Round(value / 32767d * 127), -127, 127));
+    public static byte[] Input(XboxReport report, MotionState? motion = null) =>
+        RustCore.Output(RustCore.OutputKind.DualSense, 0, report, motion);
 
     private static uint Crc(ReadOnlySpan<byte> header, ReadOnlySpan<byte> payload)
     {
@@ -85,45 +59,17 @@ public static class DualSenseWire
 /// <summary>Experimental stereo PCM-to-parametric-LRA approximation, not lossless HD Rumble 2.</summary>
 public sealed class DualSenseHaptics
 {
-    private readonly double[,] samples = new double[2, 64];
-    private int position;
-    private static readonly int[] LowFrequencies = [70, 100, 130, 160, 200];
-    private static readonly int[] HighFrequencies = [250, 315, 400, 480];
-    public HapticFrame Process(ReadOnlySpan<byte> pcm)
+    private readonly byte[] previous = new byte[64];
+
+    public unsafe HapticFrame Process(ReadOnlySpan<byte> pcm)
     {
-        if (pcm.Length != 64) throw new InvalidDataException("原生触觉采样长度应为 64 字节");
-        for (int i = 0; i < 32; i++) {
-            samples[0, position] = unchecked((sbyte)pcm[i * 2]) / 128d;
-            samples[1, position] = unchecked((sbyte)pcm[i * 2 + 1]) / 128d;
-            position = (position + 1) % 64;
-        }
-        return new(Analyze(0), Analyze(1));
-    }
-    public void Reset() { Array.Clear(samples); position = 0; }
-    private HapticMotor Analyze(int channel)
-    {
-        double mean = 0;
-        for (int i = 0; i < 64; i++) mean += samples[channel, i] / 64;
-        var low = Band(LowFrequencies); var high = Band(HighFrequencies);
-        double total = Math.Max(1, low.Amplitude + high.Amplitude);
-        // Candidate frequencies are analysis Hz, not Nintendo's oscillator control codes.
-        // Until a hardware-calibrated mapping exists, retain measured band energy on the
-        // established compatibility carriers rather than writing Hz as a raw wire code.
-        return new(low.Amplitude / total, high.Amplitude / total,
-            HapticProtocol.LowCarrierCode, HapticProtocol.HighCarrierCode);
-        (int Frequency, double Amplitude) Band(int[] candidates) {
-            double best = 0; int frequency = candidates[0];
-            foreach (int f in candidates) {
-                double real = 0, imaginary = 0, weight = 0;
-                for (int i = 0; i < 64; i++) {
-                    double window = .5 - .5 * Math.Cos(2 * Math.PI * i / 63), angle = 2 * Math.PI * f * i / 3000;
-                    double value = (samples[channel, (position + i) % 64] - mean) * window;
-                    real += value * Math.Cos(angle); imaginary += value * Math.Sin(angle); weight += window;
-                }
-                double amplitude = 2 * Math.Sqrt(real * real + imaginary * imaginary) / weight;
-                if (amplitude > best) { best = amplitude; frequency = f; }
-            }
-            return (frequency, best < .002 ? 0 : Math.Min(best, 1));
+        fixed (byte* old = previous, current = pcm) {
+            if (RustCore.ns2p_pcm(new(old, previous.Length), new(current, pcm.Length), out var frame) == 0)
+                throw new InvalidDataException("原生触觉采样长度应为 64 字节");
+            pcm.CopyTo(previous);
+            return frame;
         }
     }
+
+    public void Reset() => Array.Clear(previous);
 }

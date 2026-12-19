@@ -16,6 +16,15 @@ internal static class LocalStateChecks
         }
 
         using var temp = new TestDirectory();
+        string log = Path.Combine(temp.Path, "session.log");
+        File.WriteAllBytes(log, new byte[AppLog.MaxBytes - 4]);
+        AppLog.Append(log, "手柄");
+        Check(new FileInfo(log + ".previous").Length == AppLog.MaxBytes - 4 && File.ReadAllText(log).Trim() == "手柄",
+            "UTF-8 log entries roll over before exceeding the byte budget");
+        File.WriteAllBytes(log, new byte[AppLog.MaxBytes]);
+        AppLog.Append(log, "next");
+        Check(new FileInfo(log + ".previous").Length == AppLog.MaxBytes && Directory.GetFiles(temp.Path).Length == 2,
+            "only the current and previous diagnostic logs survive repeated rollover");
         string file = Path.Combine(temp.Path, "settings.json");
         const string addressA = "02:00:00:00:00:0A", addressB = "02:00:00:00:00:0B";
         var initial = AppSettings.Load(file);
