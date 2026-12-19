@@ -2,7 +2,7 @@
 
 用蓝牙把 **Switch 2 Pro** 或 **一对 Joy-Con 2** 连到 Windows。游戏里是一只手柄，回到主机时保留原配对。
 
-**[下载安装包 · v1.2.0](https://github.com/ErenYaeger999/NS2ProCon/releases/download/v1.2.0/NS2Pro-1.2.0-win-x64-setup.exe)**　·　[便携版](https://github.com/ErenYaeger999/NS2ProCon/releases/download/v1.2.0/NS2Pro-1.2.0-win-x64-portable.zip)　·　[最新发布](https://github.com/ErenYaeger999/NS2ProCon/releases/latest)　·　[使用与排查](docs/usage.md)
+**[下载安装包 · v1.2.0](https://github.com/ErenYaeger999/NS2ProCon/releases/download/v1.2.0/NS2Pro-1.2.0-win-x64-setup.exe)**　·　[便携版](https://github.com/ErenYaeger999/NS2ProCon/releases/download/v1.2.0/NS2Pro-1.2.0-win-x64-portable.zip)　·　[最新发布](https://github.com/ErenYaeger999/NS2ProCon/releases/latest)　·　[使用与排查](docs/usage.md)　·　[安卓版](#安卓版)
 
 支持 Windows 10 2004 及以上、Windows 11，需 x64 处理器和低功耗蓝牙（BLE）。安装包已带运行环境、Rust 核心和 Xbox 驱动，首次安装按默认选项继续即可。
 
@@ -31,5 +31,16 @@
   <img src="docs/images/overview.png" width="840" alt="连接总览，Switch 2 Pro 使用 Xbox 360 输出和 Nintendo 按键布局">
   <br><sub>连接总览 · 图中输入和性能数据为模拟值</sub>
 </p>
+
+## 安卓版
+
+[NS2ProCon Android](https://github.com/ErenYaeger999/NS2ProCon-Android) 支持 Android 11 及以上的手机和平板。可用蓝牙连接 **Switch 2 Pro**，也能把 **左右两只 Joy-Con 2** 合成一只手柄。
+
+- **玩安卓游戏**　连接器已内置 Shizuku 安装包。跟随首页提示安装、启动和授权，看到「游戏手柄就绪」后进入支持外接手柄的游戏。
+- **测手柄或玩模拟器**　可直接测试按键和摇杆，或用 DSU 转发按键与体感，无需 Shizuku。
+
+**[下载安卓 APK · v0.4.0](https://github.com/ErenYaeger999/NS2ProCon-Android/releases/download/v0.4.0/NS2ProCon-Android-v0.4.0.apk)**　·　[安卓使用说明](https://github.com/ErenYaeger999/NS2ProCon-Android#安装与连接)　·　[安卓最新发布](https://github.com/ErenYaeger999/NS2ProCon-Android/releases/latest)
+
+---
 
 [更新记录](CHANGELOG.md) · [Joy-Con 2](docs/usage.md#joy-con-2-左右合并) · [体感校准](docs/motion.md) · [震动兼容性](docs/haptics.md) · [开发与致谢](docs/development.md) · [MIT 许可](LICENSE) · [联系作者](mailto:945558278@qq.com)
