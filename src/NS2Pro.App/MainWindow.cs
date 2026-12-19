@@ -71,7 +71,10 @@ public sealed partial class MainWindow : Window
     {
         var arguments = Environment.GetCommandLineArgs();
         if (!AppSettings.IsPreview && arguments.Contains("--joy-pair")) settings.Grip = ControllerGrip.JoyPair;
-        controller = new(settings, enhancement, OpenBluetoothDeviceAsync);
+        var ui = DispatcherQueue;
+        screenshots = new(result => ui.TryEnqueue(() => ReportScreenshot(result)));
+        controller = new(settings, enhancement, OpenBluetoothDeviceAsync, ScreenshotKeyEnabled, OnScreenshotKey);
+        screenshots.Start(settings.Screenshots.Enabled && !AppSettings.IsPreview);
         Title = App.WindowTitle;
         ExtendsContentIntoTitleBar = true;
         if (Microsoft.UI.Composition.SystemBackdrops.MicaController.IsSupported()) SystemBackdrop = new MicaBackdrop();
@@ -168,7 +171,7 @@ public sealed partial class MainWindow : Window
             if (settings.CloseToTray && tray is not null) NativeMethods.ShowWindow(hwnd, 0);
             else await ExitAsync();
         };
-        Closed += (_, _) => { updateCancellation.Cancel(); timer.Stop(); foreach (var cached in cachedPages.Values) cached.Live.Model?.Dispose(); powerNotifications?.Dispose(); tray?.Dispose(); AppLog.LineWritten -= LogWritten; };
+        Closed += (_, _) => { screenshots.Dispose(); updateCancellation.Cancel(); timer.Stop(); foreach (var cached in cachedPages.Values) cached.Live.Model?.Dispose(); powerNotifications?.Dispose(); tray?.Dispose(); AppLog.LineWritten -= LogWritten; };
         try { tray = new(hwnd, () => DispatcherQueue.TryEnqueue(() => { NativeMethods.ShowExisting(hwnd); Activate(); }),
             () => DispatcherQueue.TryEnqueue(async () => await ExitAsync()),
             () => DispatcherQueue.TryEnqueue(async () => await SetTrayConnectionAsync(true)),

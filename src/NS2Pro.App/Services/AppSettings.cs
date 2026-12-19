@@ -5,6 +5,19 @@ namespace NS2Pro.App.Services;
 
 public enum GameOutputMode { Xbox, DualSenseExperimental, Switch2Pro }
 
+public sealed record ScreenshotOptions
+{
+    public bool Enabled { get; init; } = true;
+    public bool WholeMonitor { get; init; }
+    public bool NintendoPassthrough { get; init; }
+    public bool Sound { get; init; }
+    public bool Vibration { get; init; } = true;
+    public string Folder { get; init; } = "";
+
+    public bool AppliesTo(GameOutputMode output) =>
+        Enabled && (output != GameOutputMode.Switch2Pro || !NintendoPassthrough);
+}
+
 internal static class GameOutputNames
 {
     internal static string LayoutName(this GameOutputMode mode, ButtonLayout layout) =>
@@ -37,6 +50,7 @@ public sealed class AppSettings
     public bool CloseToTray { get { lock (stateGate) return field; } set { lock (stateGate) field = value; } }
     public bool AutoStartConnection { get { lock (stateGate) return field; } set { lock (stateGate) field = value; } }
     public bool HighReportRate { get { lock (stateGate) return field; } set { lock (stateGate) field = value; } }
+    public ScreenshotOptions Screenshots { get { lock (stateGate) return field; } set { lock (stateGate) field = value ?? new(); } } = new();
     public bool RumbleEnabled { get { lock (stateGate) return field; } set { lock (stateGate) field = value; } } = true;
     public double RumbleStrength { get { lock (stateGate) return field; } set { lock (stateGate) field = value; } } = .65;
     public int ViiperPort { get { lock (stateGate) return field; } set { lock (stateGate) field = value; } } = 3242;

@@ -21,6 +21,7 @@ internal sealed class ControllerInputPump : IAsyncDisposable
     internal (int? Left, int? Right) Batteries { get { lock (gate) return (joy?.LeftBattery, joy?.RightBattery); } }
     private readonly Action<ControllerInput?, bool, bool> publish;
     private readonly Action remember;
+    private readonly Func<Action?>? getScreenshotRequest;
     private readonly Func<long> timestamp;
     private readonly object gate = new();
     private readonly Task watchdog;
@@ -28,6 +29,7 @@ internal sealed class ControllerInputPump : IAsyncDisposable
     private bool stopped;
     private RearButtonCapture? capture;
     private bool suppressUntilRelease;
+    private bool localScreenshot;
     private long captureFrom;
     private ControllerInput? current, recentPress;
     private long pressedAt, lastAt;
@@ -38,13 +40,14 @@ internal sealed class ControllerInputPump : IAsyncDisposable
     public ControllerInputPump(InputStreamSession physical, IGameOutput output, HapticSession? rumble,
         MotionSession? motion, InputPerformance performance, AppSettings settings, StickCalibration[] calibration,
         Action<ControllerInput?, bool, bool> publish, Action remember, Func<long>? timestamp = null, GameOutputMode? mode = null,
-        ControllerGrip grip = ControllerGrip.Pro)
+        ControllerGrip grip = ControllerGrip.Pro, Func<Action?>? getScreenshotRequest = null)
     {
         if (grip != ControllerGrip.Pro) joy = new JoyConSession(calibration[0], calibration[1]);
         this.mode = mode ?? settings.RequestedOutput;
         this.physical = physical; this.output = output; this.rumble = rumble; this.motion = motion;
         this.performance = performance; this.settings = settings; this.calibration = calibration;
         this.publish = publish; this.remember = remember;
+        this.getScreenshotRequest = getScreenshotRequest;
         this.timestamp = timestamp ?? Stopwatch.GetTimestamp;
         watchdog = WatchAsync();
     }
@@ -115,9 +118,12 @@ internal sealed class ControllerInputPump : IAsyncDisposable
     {
         if (!physical.CanBuffer(at)) return false;
         var input = settings.GetInputSettings(mode);
-        var decoded = joy!.Submit(report, packet, at, input.Layout, input.Deadzone);
+        // A stale half can return between watchdog ticks. A button in that first
+        // complete pair is an initial state, even if the other half stayed live.
+        bool continuous = joy!.Ready(at);
+        var decoded = joy.Submit(report, packet, at, input.Layout, input.Deadzone);
         if (decoded is null || !physical.Record(physical.Source, at)) return false;
-        return Forward(decoded, at, report == 5 ? packet : null);
+        return Forward(decoded, at, report == 5 ? packet : null, continuous);
     }
 
     // FD2 can carry motion only, or both motion and buttons. Validate sequence
@@ -140,7 +146,26 @@ internal sealed class ControllerInputPump : IAsyncDisposable
         }
     }
 
-    private bool Forward(ControllerInput decoded, long at, byte[]? common = null)
+    private ControllerInput RouteScreenshot(ControllerInput input, bool continuous)
+    {
+        const byte button = 2;
+        if (getScreenshotRequest is null || (input.ExtraButtons & button) == 0) return input;
+        if (current is null || !continuous || (current.ExtraButtons & button) == 0) {
+            // Route the entire hold once. A busy queue or a preference change
+            // must not turn a local press into a second press in the game.
+            localScreenshot = false;
+            try {
+                if (getScreenshotRequest() is { } request) {
+                    localScreenshot = true;
+                    if (current is not null && continuous) request();
+                }
+            } catch (Exception) { /* Optional screenshot failures must never terminate BLE input. */ }
+        }
+        // Physical labels use ExtraButtons. Only the Nintendo output needs filtering.
+        return localScreenshot ? input with { NintendoButtons = input.NintendoButtons & ~((uint)button << 16) } : input;
+    }
+
+    private bool Forward(ControllerInput decoded, long at, byte[]? common = null, bool continuous = true)
     {
         if (current is not null && Stopwatch.GetElapsedTime(lastAt, at).TotalSeconds > 1) Clear();
         if (!physical.IsOpen) return false;
@@ -157,6 +182,7 @@ internal sealed class ControllerInputPump : IAsyncDisposable
             if (capture is null && RearButtonCapture.Released(decoded)) suppressUntilRelease = false;
         }
         if (!suppressUntilRelease) {
+            decoded = RouteScreenshot(decoded, continuous);
             try { output.UpdateInput(decoded, sampled ? motion!.Output : null, at); }
             catch (Exception error) { physical.End("游戏输入输出异常", error: error); throw; }
             rumble?.SetInputAvailable(motion?.Status.Calibrating != true);

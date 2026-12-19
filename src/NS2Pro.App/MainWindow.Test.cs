@@ -154,7 +154,7 @@ public sealed partial class MainWindow
         if (activeTest == TestSection.Rumble) { UpdateRumbleStatus(); return; }
         if (activeTest == TestSection.Motion) { UpdateMotionTest(); return; }
         controllerView.Update(state);
-        testReadout?.ShowInput(state, controller.RecentPress);
+        testReadout?.ShowInput(state, controller.RecentPress, settings.Screenshots.AppliesTo(CurrentOutputMode));
         leftPlot.Update(state?.UnfilteredLeft, state?.Left, settings.Deadzone); rightPlot.Update(state?.UnfilteredRight, state?.Right, settings.Deadzone);
         bool zl = ControllerProtocol.IsPressed("ZL", state), zr = ControllerProtocol.IsPressed("ZR", state);
         live.leftTriggerState.Text = state is null ? "等待输入" : zl ? "已按下" : "未按下";
@@ -194,7 +194,7 @@ public sealed partial class MainWindow
         private readonly SolidColorBrush selected = Brush(AppPalette.Soft), normal = Brush("F4F5F6");
         private readonly SolidColorBrush red = Brush(AppPalette.AccentText), ink = Brush(AppPalette.Text);
         private GameOutputMode mode;
-        private (int Physical, ushort Buttons, byte Left, byte Right, int Recent, bool Available, GameOutputMode Mode, uint Native)? last;
+        private (int Physical, ushort Buttons, byte Left, byte Right, int Recent, bool Available, GameOutputMode Mode, uint Native, bool LocalShot)? last;
 
         public bool Compact
         {
@@ -270,7 +270,7 @@ public sealed partial class MainWindow
             layout.Content = mode.LayoutName(preset) + " 布局  ›";
         }
 
-        public void ShowInput(ControllerInput? input, ControllerInput? recent)
+        public void ShowInput(ControllerInput? input, ControllerInput? recent, bool localShot = false)
         {
             static int Id(ControllerInput? item) => item is null ? 0 :
                 item.RightButtons | item.LeftButtons << 8 | item.ExtraButtons << 16;
@@ -278,7 +278,7 @@ public sealed partial class MainWindow
             bool down = Id(input) != 0;
             var shown = down ? input : recent;
             var report = shown?.Xbox ?? default;
-            var key = (Id(input), report.Buttons, report.LeftTrigger, report.RightTrigger, Id(recent), input != null, mode, shown?.NintendoButtons ?? 0u);
+            var key = (Id(input), report.Buttons, report.LeftTrigger, report.RightTrigger, Id(recent), input != null, mode, shown?.NintendoButtons ?? 0u, localShot);
             if (last == key) return;
             last = key;
             physicalKey.Background = down ? selected : normal;
@@ -287,8 +287,11 @@ public sealed partial class MainWindow
             output.Text = shown is null ? "—" : mode == GameOutputMode.Switch2Pro ?
                 NintendoLabels(shown) : XboxLabels(report, mode == GameOutputMode.DualSenseExperimental);
             bool noOutput = shown is not null && output.Text == "未映射";
+            bool shot = ControllerProtocol.IsPressed("截图", shown);
             bool hasRear = ControllerProtocol.IsPressed("GL", shown) || ControllerProtocol.IsPressed("GR", shown);
             footnote.Text = input is null ? "连接手柄后，可查看按键在游戏中的对应关系。" :
+                shot && localShot ? "截图键由连接器处理，可在设置中更改保存位置。" :
+                shot && noOutput ? "可在「设置与诊断」中开启手柄截图。" :
                 recent is not null && Id(recent) != Id(input) ? "最近按下  " + PhysicalLabels(recent) + "  ·  保留 1 秒" :
                 noOutput && hasRear ? "当前没有游戏按键输出，可在「按键映射」中设置背键。" :
                 noOutput ? "此按键仅用于检测，未映射到游戏。" : down ? "松开后保留最近记录 1 秒。" :

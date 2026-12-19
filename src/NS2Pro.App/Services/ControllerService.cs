@@ -8,7 +8,8 @@ using Windows.Storage.Streams;
 namespace NS2Pro.App.Services;
 
 public sealed partial class ControllerService(AppSettings settings, EnhancementService enhancement,
-    Func<ulong, BluetoothAddressType, CancellationToken, Task<BluetoothLEDevice?>>? openDevice = null)
+    Func<ulong, BluetoothAddressType, CancellationToken, Task<BluetoothLEDevice?>>? openDevice = null,
+    Func<bool>? screenshotEnabled = null, Action? screenshotRequested = null)
 {
     public static readonly Guid InputUuid = new("7492866c-ec3e-4619-8258-32755ffcc0f8");
     private static readonly Guid JoyLeftUuid = new("cc1bbbb5-7354-4d32-a716-a81cb241a32a");
@@ -41,6 +42,10 @@ public sealed partial class ControllerService(AppSettings settings, EnhancementS
     public bool HasBatteryReading => !batteryUnavailable;
     public InputStreamSnapshot? InputStream => inputSession?.Snapshot;
     public ControllerInput? RecentPress => inputPump?.RecentPress;
+    // Called on the input path. The returned action must only enqueue a request.
+    private Action? GetScreenshotRequest() =>
+        !systemSuspended && screenshotEnabled?.Invoke() == true ? screenshotRequested : null;
+
     internal RearButtonCapture? BeginRearButtonCapture()
     {
         var pump = inputPump;
@@ -85,6 +90,7 @@ public sealed partial class ControllerService(AppSettings settings, EnhancementS
     public void ConfigureRumble() => haptics?.Configure(settings.RumbleEnabled, settings.RumbleStrength);
     public bool TestRumble(HapticTest pattern) => haptics?.BeginTest(pattern) == true;
     public void StopRumble() => haptics?.Stop();
+    internal void ConfirmScreenshot() => haptics?.ConfirmScreenshot();
     public void SetSystemSuspended(bool value)
     {
         systemSuspended = value;

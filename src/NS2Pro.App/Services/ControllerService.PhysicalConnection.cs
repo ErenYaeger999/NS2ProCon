@@ -144,7 +144,8 @@ public sealed partial class ControllerService
                 owner.batteryIsSnapshot = false;
                 owner.batteryUnavailable = true;
                 await using var pump = new ControllerInputPump(physical, output, rumble, motion, owner.performance, settings,
-                    calibration, PublishInput, RememberConnection, mode: session.Mode, grip: grip);
+                    calibration, PublishInput, RememberConnection, mode: session.Mode, grip: grip,
+                    getScreenshotRequest: owner.GetScreenshotRequest);
                 owner.inputPump = pump;
                 await RunInputAsync(pump, reportCharacteristic, companionReport, motionInput, command, response, preference);
             } finally {
@@ -158,7 +159,7 @@ public sealed partial class ControllerService
                     hapticWork = rumble.WhenSettled;
                     if (!hapticWork.IsCompleted) AppLog.Write("warn", "蓝牙震动写入尚未结束，重连前须等待该请求完成");
                     var statistics = rumble.Status;
-                    AppLog.Write("info", $"本次震动：反馈 {statistics.Feedback} 次 · 写入 {statistics.Writes} 次 · 合并 {statistics.Coalesced} 次 · 最慢写入 {statistics.MaxWriteMilliseconds:F1} ms");
+                    AppLog.Write("info", $"本次震动：XInput 反馈 {statistics.Feedback} 次 · 写入 {statistics.Writes} 次 · 合并 {statistics.Coalesced} 次 · 最慢写入 {statistics.MaxWriteMilliseconds:F1} ms");
                     if (output is ViiperGamepad nativeOutput) AppLog.Write("info", nativeOutput.FeedbackSummary);
                 }
                 owner.haptics = null; owner.hapticMessage = "连接手柄后可测试震动";

@@ -25,9 +25,10 @@ public sealed partial class MainWindow
     }
     private void BuildSettingsPage()
     {
-        title.Text = "设置与诊断"; subtitle.Text = "选择游戏识别的手柄类型，调整体感和震动。";
+        title.Text = "设置与诊断"; subtitle.Text = "选择游戏输出，设置截图、体感和震动。";
         page.Children.Add(updateNotice!);
         page.Children.Add(OutputSettingsCard());
+        page.Children.Add(ScreenshotCard());
         page.Children.Add(MotionSettingsCard());
         page.Children.Add(RumbleSettingsCard());
         var behavior = new StackPanel { Spacing = 18, Children = { Text("运行方式", 17, true) } };

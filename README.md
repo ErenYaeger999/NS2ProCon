@@ -2,7 +2,7 @@
 
 用蓝牙把 **Switch 2 Pro** 或 **一对 Joy-Con 2** 连到 Windows。游戏里是一只手柄，回到主机时保留原配对。
 
-**[下载安装包 · v1.2.0](https://github.com/ErenYaeger999/NS2ProCon/releases/download/v1.2.0/NS2Pro-1.2.0-win-x64-setup.exe)**　·　[便携版](https://github.com/ErenYaeger999/NS2ProCon/releases/download/v1.2.0/NS2Pro-1.2.0-win-x64-portable.zip)　·　[最新发布](https://github.com/ErenYaeger999/NS2ProCon/releases/latest)　·　[使用与排查](docs/usage.md)　·　[安卓版](#安卓版)
+**[下载安装包 · v1.3.0](https://github.com/ErenYaeger999/NS2ProCon/releases/download/v1.3.0/NS2Pro-1.3.0-win-x64-setup.exe)**　·　[便携版](https://github.com/ErenYaeger999/NS2ProCon/releases/download/v1.3.0/NS2Pro-1.3.0-win-x64-portable.zip)　·　[最新发布](https://github.com/ErenYaeger999/NS2ProCon/releases/latest)　·　[使用与排查](docs/usage.md)　·　[安卓版](#安卓版)
 
 支持 Windows 10 2004 及以上、Windows 11，需 x64 处理器和低功耗蓝牙（BLE）。安装包已带运行环境、Rust 核心和 Xbox 驱动，首次安装按默认选项继续即可。
 
@@ -24,6 +24,8 @@
 - **PlayStation DualSense（实验）** 用于支持 PS 原生触觉或六轴的游戏。
 
 断开手柄后，在「连接总览」点「选择游戏输出」。两个实验选项共用[可选组件](docs/enhancement-setup.md)。
+
+**[手柄截图](docs/usage.md#手柄截图)**　按一下 Pro 或左 Joy-Con 2 的截图键，保存当前窗口并轻震提示。在「设置与诊断 → 手柄截图」可更换保存目录、改截整屏或试截一张。
 
 **更新**　从 v1.2.0 起，启动时自动检查 GitHub 正式版。在「设置与诊断」点「更新并重启应用」即可原位升级。更早版本请先退出连接器，手动安装一次。
 

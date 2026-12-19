@@ -22,6 +22,7 @@ public sealed class HapticSession : IAsyncDisposable
     private HapticFrame desired;
     private HapticFrame rich;
     private long richUntil;
+    private long clickUntil;
     private HapticTest? test;
     private long testStarted, feedback, writes, coalesced;
     private bool enabled, inputAvailable, stopPending = true, stopping, faulted, dirty;
@@ -98,6 +99,18 @@ public sealed class HapticSession : IAsyncDisposable
         Wake(); return true;
     }
 
+    // A short confirmation may fill an idle gap. It never takes ownership of game feedback.
+    public void ConfirmScreenshot()
+    {
+        lock (gate) {
+            long now = Stopwatch.GetTimestamp();
+            if (stopping || faulted || !inputAvailable || !enabled || strength == 0 || test.HasValue ||
+                !desired.IsSilent || richUntil > now) return;
+            clickUntil = now + Stopwatch.Frequency / 20;
+        }
+        Wake();
+    }
+
     public void Stop()
     {
         lock (gate) ClearNoLock();
@@ -106,7 +119,7 @@ public sealed class HapticSession : IAsyncDisposable
 
     private void ClearNoLock()
     {
-        desired = default; rich = default; richUntil = 0; test = null; stopPending = true; dirty = true;
+        desired = default; rich = default; richUntil = clickUntil = 0; test = null; stopPending = true; dirty = true;
     }
 
     private void Wake()
@@ -160,6 +173,8 @@ public sealed class HapticSession : IAsyncDisposable
                         if (frame.Left.SampleCount > 1 || frame.Right.SampleCount > 1) rich = default;
                         silentWait = Stopwatch.GetElapsedTime(sampledAt, richUntil);
                     }
+                    else if (enabled && inputAvailable && desired.IsSilent && sampledAt < clickUntil)
+                        frame = new(new(0, .22), new(0, .22));
                     else frame = enabled && inputAvailable ? desired : default;
                     gain = strength;
                     dirty = false;

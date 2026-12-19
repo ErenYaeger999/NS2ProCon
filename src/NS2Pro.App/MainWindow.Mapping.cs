@@ -29,7 +29,7 @@ public sealed partial class MainWindow
             HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch };
         var nativeLayout = Card(ConnectionRow(new StackPanel { Spacing = 7, VerticalAlignment = VerticalAlignment.Center, Children = {
             Text("按键与手柄标识一致", 16, true),
-            Text("保留 HOME、截图和 C 键。可用功能取决于游戏或模拟器对二代 Pro 的支持。", 13, false, AppPalette.Muted)
+            Text("保留 HOME 和 C 键。可用功能取决于游戏或模拟器对二代 Pro 的支持。", 13, false, AppPalette.Muted)
         } }, ButtonDiamond(GameOutputMode.Switch2Pro, ButtonLayout.Labels)), 18);
         var controls = live;
         controls.renderLayout = mode => {
@@ -56,7 +56,7 @@ public sealed partial class MainWindow
                 MappingTile("摇杆按下", Keycaps(false, true, "L↓", "R↓"), Keycaps(true, true, ps ? "L3" : "LS", ps ? "R3" : "RS")), 1, 1));
             detail.Children.Add(Columns(MappingTile("十字键", DirectionPad(false), DirectionPad(true)),
                 MappingTile("双摇杆", Keycaps(false, true, "L", "R"), Keycaps(true, true, "L", "R")), 1, 1));
-            detail.Children.Add(Text("HOME、截图和 C 键仅用于检测。", 12, false, AppPalette.Muted));
+            detail.Children.Add(Text("HOME 和 C 键仅用于检测。", 12, false, AppPalette.Muted));
         };
         page.Children.Add(presets);
         page.Children.Add(nativeLayout);
@@ -64,6 +64,7 @@ public sealed partial class MainWindow
         page.Children.Add(live.pairHint);
         rearEditor = new(this);
         page.Children.Add(rearEditor.View);
+        page.Children.Add(ScreenshotMappingRow());
         var deadzone = new StackPanel { Spacing = 10, Children = { Text("摇杆死区", 17, true), Text("松开摇杆观察中心偏移。调整时比较原始幅度与游戏收到的输出幅度。", 12, false, AppPalette.Muted) } };
         var value = Text($"{settings.Deadzone:P0}", 14, true, AppPalette.AccentText);
         var slider = new Slider { Minimum = 0, Maximum = 30, StepFrequency = 1, Value = settings.Deadzone * 100, Header = "中心死区（0–30%）" };
@@ -140,6 +141,7 @@ public sealed partial class MainWindow
 
     private void UpdateMappingSummary()
     {
+        RefreshScreenshotMapping();
         rearEditor?.Refresh();
         var mode = CurrentOutputMode;
         var selectedLayout = settings.LayoutFor(mode);

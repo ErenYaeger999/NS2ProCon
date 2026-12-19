@@ -85,6 +85,16 @@ internal sealed class TrayIcon : IDisposable
         var data = Data(); data.Flags = 4 | 0x80;
         _ = Shell_NotifyIcon(1, ref data);
     }
+    public void ShowScreenshotError(string reason)
+    {
+        if (disposed) return;
+        var data = Data();
+        data.Flags = 0x10;
+        data.InfoTitle = "截图未保存";
+        data.Info = reason;
+        data.InfoFlags = 2 | 0x10; // NIIF_WARNING | NIIF_NOSOUND
+        _ = Shell_NotifyIcon(1, ref data);
+    }
     private IntPtr HandleMessage(IntPtr hwnd, uint message, UIntPtr wparam, IntPtr lparam, UIntPtr id, UIntPtr data)
     {
         if (disposed) return DefSubclassProc(hwnd, message, wparam, lparam);
