@@ -2,7 +2,7 @@
 
 用蓝牙把 **Switch 2 Pro** 或 **一对 Joy-Con 2** 连到 Windows。游戏里是一只手柄，回到主机时保留原配对。
 
-**[下载安装包 · v1.3.0](https://github.com/ErenYaeger999/NS2ProCon/releases/download/v1.3.0/NS2Pro-1.3.0-win-x64-setup.exe)**　·　[便携版](https://github.com/ErenYaeger999/NS2ProCon/releases/download/v1.3.0/NS2Pro-1.3.0-win-x64-portable.zip)　·　[最新发布](https://github.com/ErenYaeger999/NS2ProCon/releases/latest)　·　[使用与排查](docs/usage.md)　·　[安卓版](#安卓版)
+**[下载安装包 · v1.3.1](https://github.com/ErenYaeger999/NS2ProCon/releases/download/v1.3.1/NS2Pro-1.3.1-win-x64-setup.exe)**　·　[便携版](https://github.com/ErenYaeger999/NS2ProCon/releases/download/v1.3.1/NS2Pro-1.3.1-win-x64-portable.zip)　·　[最新发布](https://github.com/ErenYaeger999/NS2ProCon/releases/latest)　·　[使用与排查](docs/usage.md)　·　[安卓版](#安卓版)
 
 支持 Windows 10 2004 及以上、Windows 11，需 x64 处理器和低功耗蓝牙（BLE）。安装包已带运行环境、Rust 核心和 Xbox 驱动，首次安装按默认选项继续即可。
 

@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Diagnostics;
 using NS2Pro.Core;
 using Windows.Devices.Bluetooth.GenericAttributeProfile;
@@ -19,6 +20,8 @@ internal sealed class BluetoothMotion : IAsyncDisposable
     private TaskCompletionSource<byte[]>? pending;
     private byte expectedCommand, expectedSubcommand;
     private bool accepting, enableAttempted, firstSample = true, firstNotification = true;
+    private uint lastSampleSequence;
+    private long lastSampleAt;
     private bool commonPrimary;
     private int disposed;
 
@@ -156,6 +159,13 @@ internal sealed class BluetoothMotion : IAsyncDisposable
                 }
                 if (!pump.ReceiveCommon(packet, at)) return;
                 firstData.TrySetResult();
+                var sequence = BinaryPrimitives.ReadUInt32LittleEndian(packet);
+                if (sequence < lastSampleSequence) {
+                    var gap = Stopwatch.GetElapsedTime(lastSampleAt, at);
+                    AppLog.Write("info", $"FD2 序号重新计数 · 已接收 {lastSampleSequence} → {sequence} · 样本间隔 {gap.TotalMilliseconds:F1} ms");
+                }
+                lastSampleSequence = sequence;
+                lastSampleAt = at;
                 if (firstSample) {
                     firstSample = false;
                     var value = MotionProtocol.Decode(packet, samples.Grip)!;

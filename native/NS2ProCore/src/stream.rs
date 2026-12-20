@@ -9,6 +9,17 @@ pub fn fresh(at: i64, now: i64, hz: i64) -> bool {
 }
 
 pub(crate) fn newer(next: u32, previous: u32) -> bool {
+    // Pro FD2 rolls from ~1_431_650 to zero (BLE 1_431_640 -> 1, USB
+    // 1_431_652 -> 2). Allow a second of device ticks on either side
+    // without assuming an exact modulus. Reverse crossings are late frames.
+    const ROLLOVER: u32 = 1_431_650;
+    const WINDOW: u32 = 1_000;
+    if previous.abs_diff(ROLLOVER) <= WINDOW && next <= WINDOW {
+        return true;
+    }
+    if next.abs_diff(ROLLOVER) <= WINDOW && previous <= WINDOW {
+        return false;
+    }
     matches!(next.wrapping_sub(previous), 1..=0x7fffffff)
 }
 
