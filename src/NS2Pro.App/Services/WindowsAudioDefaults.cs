@@ -8,8 +8,7 @@ namespace NS2Pro.App.Services;
 [SupportedOSPlatform("windows")]
 internal sealed class WindowsAudioDefaults : IDisposable
 {
-    private readonly IDeviceEnumerator devices = (IDeviceEnumerator)Activator.CreateInstance(
-        Type.GetTypeFromCLSID(new("BCDE0395-E52F-467C-8E3D-C4579291692E"), throwOnError: true)!)!;
+    private readonly IDeviceEnumerator devices = (IDeviceEnumerator)new DeviceEnumerator();
     private IPolicyConfig? policy;
     private const int NotFound = unchecked((int)0x80070490);
     private static readonly PropertyKey ContainerKey = new(new("8C7ED206-3F8A-4827-B3AB-AE9E1FAEFC6C"), 2);
@@ -61,8 +60,7 @@ internal sealed class WindowsAudioDefaults : IDisposable
                 ((IEndpoint)target).GetDataFlow(out int flow) < 0 || flow != (int)change.Slot.Flow) return false;
         }
         finally { Marshal.ReleaseComObject(target); }
-        policy ??= (IPolicyConfig)Activator.CreateInstance(
-            Type.GetTypeFromCLSID(new("870AF99C-171D-4F9E-AF0D-E63DF40C2BC9"), throwOnError: true)!)!;
+        policy ??= (IPolicyConfig)new PolicyConfigClient();
         // Keep the compare immediately before the write. Windows may have already changed
         // both Console and Multimedia together, or the user may have selected a different device.
         if (!string.Equals(Default(change.Slot), change.Expected, StringComparison.OrdinalIgnoreCase)) return false;
@@ -78,6 +76,11 @@ internal sealed class WindowsAudioDefaults : IDisposable
 
     // Windows Core Audio ABI. IPolicyConfig is an undocumented Windows interface;
     // its endpoint setter is best-effort and failures must retain the manual fallback.
+    [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")]
+    private class DeviceEnumerator { }
+    [ComImport, Guid("870AF99C-171D-4F9E-AF0D-E63DF40C2BC9")]
+    private class PolicyConfigClient { }
+
     [ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     private interface IDeviceEnumerator
     {

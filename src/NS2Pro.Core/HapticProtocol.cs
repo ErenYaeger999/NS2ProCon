@@ -8,6 +8,7 @@ internal readonly record struct HapticSample(double LowAmplitude, double HighAmp
     ushort LowFrequency, ushort HighFrequency)
 {
     public bool IsSilent => !(double.IsFinite(LowAmplitude) && LowAmplitude > 0) && !(double.IsFinite(HighAmplitude) && HighAmplitude > 0);
+    internal HapticSample HighFirst => new(HighAmplitude, LowAmplitude, HighFrequency, LowFrequency);
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -18,7 +19,10 @@ public readonly record struct HapticMotor(double LowAmplitude, double HighAmplit
     internal HapticSample Second { get; init; }
     internal HapticSample Third { get; init; }
     internal uint ExtraSamples { get; init; }
-    internal int SampleCount => (int)ExtraSamples + 1;
+    public int SampleCount => (int)ExtraSamples + 1;
+    internal HapticMotor HighFirst => new(HighAmplitude, LowAmplitude, HighFrequency, LowFrequency) {
+        ExtraSamples = ExtraSamples, Second = Second.HighFirst, Third = Third.HighFirst
+    };
     public bool IsSilent => First.IsSilent && (ExtraSamples == 0 || Second.IsSilent) && (ExtraSamples < 2 || Third.IsSilent);
 }
 
@@ -26,10 +30,13 @@ public readonly record struct HapticMotor(double LowAmplitude, double HighAmplit
 public readonly record struct HapticFrame(HapticMotor Left, HapticMotor Right)
 {
     public bool IsSilent => Left.IsSilent && Right.IsSilent;
+    // SDL's Switch 2 reports place the high oscillator in bits 0..19.
+    // Only synthesized PCM needs ordering. Native frames are already on-wire.
+    internal HapticFrame PcmWireOrder => new(Left.HighFirst, Right.HighFirst);
     public static HapticFrame Silent => default;
 }
 
-public enum HapticTest { Low, High, Left, Right, Click, Pulses }
+public enum HapticTest { Low, High, Left, Right, Click, Pulses, DualSenseHd }
 
 /// <summary>Switch 2 Pro BLE vibration, separate from USB HID output reports.</summary>
 public static class HapticProtocol
@@ -51,11 +58,13 @@ public static class HapticProtocol
 
     public static (HapticFrame Frame, TimeSpan UntilChange) TestStep(HapticTest test, TimeSpan elapsed)
     {
+        if (test == HapticTest.DualSenseHd) return DualSenseDemo.Step(elapsed);
         long ticks = RustCore.ns2p_step(test, elapsed.Ticks, out var frame);
         return (frame, TimeSpan.FromTicks(ticks));
     }
 
-    public static TimeSpan TestDuration(HapticTest test) => TimeSpan.FromTicks(RustCore.ns2p_duration(test));
+    public static TimeSpan TestDuration(HapticTest test) => test == HapticTest.DualSenseHd
+        ? DualSenseDemo.Duration : TimeSpan.FromTicks(RustCore.ns2p_duration(test));
 
     public static unsafe byte[] EncodeBluetooth(HapticFrame frame, byte sequence, double strength)
     {

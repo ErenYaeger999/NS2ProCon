@@ -1,4 +1,4 @@
-# Synthetic payload only. No signing, packaging, downloads or shortcut changes.
+# Synthetic payload only. No signing, installers, downloads or shortcut changes.
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'release-files.ps1')
 
@@ -32,6 +32,15 @@ try {
     @{ Files = $inventory } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $manifest -Encoding utf8
     $files = (Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json).Files
     Assert-ReleaseInventory $payload $files
+    Assert-ReleaseRejection { New-ReleaseArchive $payload (Join-Path $payload 'test.zip') } 'Reports and packages'
+    $zip = Join-Path $fixture 'test.zip'
+    New-ReleaseArchive $payload $zip
+    $extracted = Join-Path $fixture 'extracted'
+    [IO.Compression.ZipFile]::ExtractToDirectory($zip, $extracted)
+    Assert-ReleaseInventory $extracted $files
+    if ((Get-FileHash -LiteralPath "$extracted\release-manifest.json").Hash -ne (Get-FileHash -LiteralPath $manifest).Hash) {
+        throw 'Portable release manifest mismatch'
+    }
     Assert-ReleaseRejection { Assert-ReleaseInventory $payload ($files + $files) } 'Missing, invalid or duplicate'
     Assert-ReleaseRejection { Assert-ReleaseInventory $payload @(@{ Path = '../outside.txt' }) } 'Missing, invalid or duplicate'
     Set-Content -LiteralPath $file -Value 'modified' -Encoding utf8

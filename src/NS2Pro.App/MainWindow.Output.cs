@@ -54,7 +54,7 @@ public sealed partial class MainWindow
         var grid = new Grid { ColumnSpacing = 10, RowSpacing = 8 };
         foreach (var (mode, caption) in new[] {
             (GameOutputMode.Xbox, "通用兼容 · 推荐"),
-            (GameOutputMode.DualSenseExperimental, "PS 原生触觉 · 实验"),
+            (GameOutputMode.DualSenseExperimental, "PS 触觉转 HD 震动 · 实验"),
             (GameOutputMode.Switch2Pro, "原生键位与 HD 震动 · 实验")
         }) {
             var option = new RadioButton {
@@ -325,11 +325,11 @@ public sealed partial class MainWindow
         bool motionEnabled = settings.MotionEnabled(view.Mode);
         string effect = view.Nintendo ? "HD 震动" : "PS 原生触觉";
         if (!view.Connected && motionEnabled && !RumbleOff)
-            return view.Nintendo ? "六轴体感和 HD 震动需游戏或模拟器支持二代 Pro。" : "六轴体感和 PS 原生触觉需游戏支持。";
+            return view.Nintendo ? "六轴体感和 HD 震动需游戏或模拟器支持二代 Pro。" : "游戏支持 DualSense 原生触觉时，自动转换为 HD 震动。六轴体感需游戏支持。";
         string motion = !motionEnabled ? "体感已关闭" : !view.Connected ? "体感已开启" :
             controller.Motion?.Receiving == true ? "正在接收六轴输入" : "等待六轴输入，可打开体感测试查看原因";
         string rumble = RumbleOff ? "震动已关闭" :
-            view.Connected && controller.ReceivingNativeHaptics ? "正在接收 " + effect : effect + "需游戏支持";
+            view.Connected && controller.ReceivingNativeHaptics ? (view.Nintendo ? "正在接收 HD 震动" : "正在将 PS 触觉转为 HD 震动") : effect + "需游戏支持";
         return motion + " · " + rumble;
     }
 

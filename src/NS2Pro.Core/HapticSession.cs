@@ -19,7 +19,10 @@ public sealed class HapticSession : IAsyncDisposable
     private readonly Action<string>? warn;
     private readonly Task worker;
     private readonly StatefulOperationGate writeLane = new();
-    private readonly NintendoHapticStream? nintendo;
+    // Both native Nintendo and converted DualSense packets use the physical
+    // Switch 2 timeline. Only DualSense also has a compatible motor fallback.
+    private readonly NintendoHapticStream? stream;
+    private readonly bool dualSense;
     // Read after DisposeAsync. A caller deadline may finish before the native GATT operation.
     public Task WhenSettled => writeLane.WhenSettled;
     public string? FailedStage => writeLane.FailedStage;
@@ -30,6 +33,7 @@ public sealed class HapticSession : IAsyncDisposable
     private long richUntil;
     private long clickUntil;
     private HapticTest? test;
+    private TimeSpan nextDemoStep;
     private long testStarted, feedback, writes, coalesced;
     private bool enabled, inputAvailable, stopPending = true, stopping, faulted, dirty;
     private double strength, maxWriteMilliseconds;
@@ -38,11 +42,13 @@ public sealed class HapticSession : IAsyncDisposable
     private const int IntervalMilliseconds = 15;
 
     public HapticSession(Func<byte[], CancellationToken, Task> write, bool enabled, double strength,
-        Action<string>? warn = null, bool nintendo = false)
+        Action<string>? warn = null, bool nintendo = false, bool dualSense = false)
     {
+        if (nintendo && dualSense) throw new ArgumentException("Only one game feedback source can be selected.");
         this.write = write; this.enabled = enabled; this.strength = HapticProtocol.FiniteUnit(strength);
         this.warn = warn;
-        if (nintendo) this.nintendo = new();
+        this.dualSense = dualSense;
+        if (nintendo || dualSense) stream = new();
         worker = Task.Run(RunAsync);
     }
 
@@ -50,9 +56,9 @@ public sealed class HapticSession : IAsyncDisposable
         enabled, test.HasValue, faulted, faulted ? message : stopping ? "震动连接已释放" :
         !inputAvailable ? "等待手柄输入" : !enabled ? "震动已关闭" : test.HasValue ? "正在测试震动" : "游戏震动已就绪",
         low, high, feedback, writes, coalesced, maxWriteMilliseconds) {
-            NintendoWritten = nintendo?.Written ?? 0,
-            NintendoDropped = nintendo?.Dropped ?? 0,
-            NintendoCancelled = nintendo?.Cancelled ?? 0
+            NintendoWritten = stream?.Written ?? 0,
+            NintendoDropped = stream?.Dropped ?? 0,
+            NintendoCancelled = stream?.Cancelled ?? 0
         }; } }
 
     public void SubmitXbox(byte lowMotor, byte highMotor)
@@ -61,9 +67,17 @@ public sealed class HapticSession : IAsyncDisposable
             if (stopping || faulted) return;
             feedback++; low = lowMotor; high = highMotor;
             if (!enabled || strength == 0 || !inputAvailable || test.HasValue) return;
+            // PS light/trigger reports can contain redundant motor-off updates.
+            // Don't insert a stop barrier in front of a new PCM transient.
+            if (dualSense && desired.IsSilent && lowMotor == 0 && highMotor == 0) return;
             if (dirty) coalesced++;
-            desired = HapticProtocol.FromXbox(lowMotor, highMotor); dirty = true;
-            if (desired.IsSilent && Stopwatch.GetTimestamp() >= richUntil) stopPending = true;
+            desired = dualSense && lowMotor == 0 && highMotor == 0 ? default : HapticProtocol.FromXbox(lowMotor, highMotor);
+            dirty = true;
+            long now = Stopwatch.GetTimestamp();
+            // While a timed packet is playing, remember the fallback but don't
+            // let its updates interrupt the writer's wait for the next PCM block.
+            if (dualSense && now < richUntil) return;
+            if (desired.IsSilent && now >= richUntil) stopPending = true;
         }
         Wake();
     }
@@ -73,23 +87,28 @@ public sealed class HapticSession : IAsyncDisposable
         lock (gate) {
             if (stopping || faulted || !enabled || strength == 0 || !inputAvailable || test.HasValue) return;
             long now = Stopwatch.GetTimestamp();
-            if (nintendo is null) {
+            bool silent = frame.IsSilent;
+            bool timedPcm = dualSense && (frame.Left.SampleCount > 1 || frame.Right.SampleCount > 1);
+            if (stream is null) {
                 if (dirty) coalesced++;
                 rich = frame;
                 dirty = true;
-            } else if (frame.IsSilent) {
+            } else if (silent && !timedPcm) {
                 // A stop must survive an immediately following active packet. Repeated
                 // zero updates while idle need no additional Bluetooth traffic.
                 if (richUntil != 0 || clickUntil != 0) stopPending = true;
-                nintendo.Clear();
+                stream.Clear();
                 rich = default;
                 richUntil = clickUntil = 0;
             } else {
-                nintendo.Enqueue(frame, now);
+                // A silent multi-slot PCM block is an ordered release. Clearing
+                // the queue would erase a short tap that has not reached BLE yet.
+                if (silent && richUntil == 0) return;
+                stream.Enqueue(frame, now);
                 rich = default;
                 clickUntil = 0;
             }
-            if (nintendo is null || !frame.IsSilent) richUntil = now + Stopwatch.Frequency / 12;
+            if (stream is null || !silent) richUntil = now + Stopwatch.Frequency / 12;
         }
         Wake();
     }
@@ -117,10 +136,10 @@ public sealed class HapticSession : IAsyncDisposable
 
     public bool BeginTest(HapticTest pattern)
     {
-        if (!Enum.IsDefined(pattern)) return false;
+        if (!Enum.IsDefined(pattern) || (pattern == HapticTest.DualSenseHd && !dualSense)) return false;
         lock (gate) {
             if (stopping || faulted || !inputAvailable || !enabled || strength == 0) return false;
-            ClearNoLock(); test = pattern; testStarted = Stopwatch.GetTimestamp();
+            ClearNoLock(); test = pattern; testStarted = Stopwatch.GetTimestamp(); nextDemoStep = default;
         }
         Wake(); return true;
     }
@@ -145,7 +164,7 @@ public sealed class HapticSession : IAsyncDisposable
 
     private void ClearNoLock()
     {
-        nintendo?.Clear();
+        stream?.Clear();
         desired = default; rich = default; richUntil = clickUntil = 0; test = null; stopPending = true; dirty = true;
     }
 
@@ -172,7 +191,7 @@ public sealed class HapticSession : IAsyncDisposable
         bool lastActive = false;
         long lastSent = 0;
         try {
-            using var clock = nintendo is null ? null : new NintendoHapticClock();
+            using var clock = stream is null ? null : new NintendoHapticClock();
             bool lastPacket = false;
             while (true) {
                 // Feedback may wake the loop, but cannot create parallel writes or defeat pacing.
@@ -183,10 +202,12 @@ public sealed class HapticSession : IAsyncDisposable
                         // in the middle of a waveform. A real stop bypasses this grace.
                         bool grace;
                         lock (gate) {
-                            grace = !stopPending && nintendo!.Empty && Stopwatch.GetTimestamp() < richUntil;
+                            grace = !stopPending && stream!.Empty && Stopwatch.GetTimestamp() < richUntil;
                             if (grace) signal.Wait(0);
                         }
-                        if (grace) await signal.WaitAsync(4);
+                        // 32 samples at 3 kHz span 10.67 ms. The corresponding
+                        // 5 ms slot boundaries can lead the producer by almost 5 ms.
+                        if (grace) await signal.WaitAsync(dualSense ? 6 : 4);
                     }
                 } else if (lastSent != 0) {
                     double left = IntervalMilliseconds - Stopwatch.GetElapsedTime(lastSent).TotalMilliseconds;
@@ -194,32 +215,52 @@ public sealed class HapticSession : IAsyncDisposable
                 }
                 HapticFrame frame;
                 double gain;
-                bool forceStop, finish;
+                bool forceStop, finish, demo = false;
                 TimeSpan? silentWait = null;
                 long sampledAt;
                 lastPacket = false;
                 lock (gate) {
                     evaluations++;
                     sampledAt = Stopwatch.GetTimestamp();
-                    nintendo?.DiscardStale(sampledAt);
+                    stream?.DiscardStale(sampledAt);
+                    if (dualSense && stream is { Empty: true }) richUntil = 0;
                     finish = stopping;
                     forceStop = stopPending || finish;
                     if (forceStop) { frame = default; stopPending = false; }
                     else if (test is { } pattern) {
                         var elapsed = Stopwatch.GetElapsedTime(testStarted, sampledAt);
+                        if (pattern == HapticTest.DualSenseHd) {
+                            if (nextDemoStep == default) { testStarted = sampledAt; elapsed = default; }
+                            // Do not repeat a packet if the high-resolution timer wakes early.
+                            if (elapsed < nextDemoStep) elapsed = nextDemoStep;
+                        }
                         if (elapsed >= HapticProtocol.TestDuration(pattern)) { test = null; desired = default; frame = default; }
-                        else (frame, silentWait) = HapticProtocol.TestStep(pattern, elapsed);
+                        else if (pattern == HapticTest.DualSenseHd) {
+                            var step = DualSenseDemo.Step(elapsed);
+                            frame = step.Frame;
+                            nextDemoStep = elapsed + step.UntilChange;
+                            demo = true;
+                        } else (frame, silentWait) = HapticProtocol.TestStep(pattern, elapsed);
                     } else if (enabled && inputAvailable && sampledAt < richUntil) {
-                        if (nintendo is { Empty: false }) {
-                            rich = nintendo.Take();
+                        if (stream is { Empty: false }) {
+                            rich = stream.Take();
                             lastPacket = true;
                         }
                         frame = rich;
+                        if (dualSense && frame.IsSilent && stream is { Empty: true }) {
+                            // End of PCM. Resume a still-enabled conventional
+                            // effect immediately instead of blanking it for 83 ms.
+                            richUntil = 0;
+                            if (!desired.IsSilent) {
+                                frame = desired;
+                                lastPacket = false;
+                            }
+                        }
                         // Multi-sample HD reports are a short timeline. Replaying the last
                         // packet for the rest of the lease would turn one tap into a buzz.
-                        if (frame.Left.SampleCount > 1 || frame.Right.SampleCount > 1 || nintendo is { Empty: false })
+                        if (dualSense || frame.Left.SampleCount > 1 || frame.Right.SampleCount > 1 || stream is { Empty: false })
                             rich = default;
-                        silentWait = Stopwatch.GetElapsedTime(sampledAt, richUntil);
+                        if (!dualSense) silentWait = Stopwatch.GetElapsedTime(sampledAt, richUntil);
                     }
                     else if (enabled && inputAvailable && desired.IsSilent && sampledAt < clickUntil)
                         frame = new(new(0, .22), new(0, .22));
@@ -230,19 +271,20 @@ public sealed class HapticSession : IAsyncDisposable
                 bool active = !frame.IsSilent && gain > 0;
                 if (forceStop || active || lastActive) {
                     long started = Stopwatch.GetTimestamp();
-                    await WriteAsync(HapticProtocol.EncodeBluetooth(frame, sequence++, gain), active ? "写入震动" : "停止震动", 1000);
+                    var wire = dualSense && frame.Left.SampleCount > 1 ? frame.PcmWireOrder : frame;
+                    await WriteAsync(HapticProtocol.EncodeBluetooth(wire, sequence++, gain), active ? "写入震动" : "停止震动", 1000);
                     lastSent = Stopwatch.GetTimestamp(); lastActive = active;
-                    clock?.Schedule(started, lastPacket ? Math.Max(frame.Left.SampleCount, frame.Right.SampleCount) : 0);
+                    clock?.Schedule(started, lastPacket || demo ? Math.Max(frame.Left.SampleCount, frame.Right.SampleCount) : 0);
                     lock (gate) {
-                        if (lastPacket) nintendo!.Written++;
+                        if (lastPacket && active) stream!.Written++;
                         writes++; maxWriteMilliseconds = Math.Max(maxWriteMilliseconds, Stopwatch.GetElapsedTime(started).TotalMilliseconds);
                         message = test.HasValue ? "正在测试震动" : enabled ? "游戏震动已就绪" : "震动已关闭";
                     }
-                }
+                } else if (demo) clock!.Schedule(sampledAt, frame.Left.SampleCount);
                 if (finish) return;
                 // A stop can precede a newer effect. Always re-evaluate after that barrier
                 // or an active frame. Quiet test gaps and silent leases sleep until needed.
-                if (forceStop || lastActive) continue;
+                if (forceStop || lastActive || lastPacket || demo) continue;
                 if (silentWait is { } delay) {
                     var remaining = delay - Stopwatch.GetElapsedTime(sampledAt);
                     if (remaining > TimeSpan.Zero) await signal.WaitAsync((int)Math.Ceiling(remaining.TotalMilliseconds));

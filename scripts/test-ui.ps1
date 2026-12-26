@@ -1,4 +1,10 @@
-param([string]$OutputDirectory = 'artifacts\checks\ui-tests', [switch]$SecondaryDisplay)
+param(
+    [string]$OutputDirectory = 'artifacts\checks\ui-tests',
+    [switch]$SecondaryDisplay,
+    [switch]$VerifyScreenshot,
+    [switch]$VerifyAudio,
+    [switch]$VerifyBluetooth
+)
 $ErrorActionPreference = 'Stop'
 $ns2Root = Split-Path -Parent $PSScriptRoot
 $ns2Dotnet = Join-Path $ns2Root '.tools\dotnet\dotnet.exe'
@@ -12,6 +18,9 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'UI test build failed' }
     $ns2Arguments = @('--preview-onboarding','--capture-enhancement','--capture-motion','--capture-layout')
     if ($SecondaryDisplay) { $ns2Arguments += '--secondary-display' }
+    if ($VerifyScreenshot) { $ns2Arguments += '--verify-screenshot' }
+    if ($VerifyAudio) { $ns2Arguments += '--verify-audio' }
+    if ($VerifyBluetooth) { $ns2Arguments += '--verify-bluetooth' }
     $ns2Test = Start-Process -FilePath (Join-Path $ns2Output 'NS2Pro.exe') -ArgumentList $ns2Arguments -WindowStyle Hidden -PassThru
     if (-not $ns2Test.WaitForExit(60000)) { $ns2Test.Kill(); throw 'UI tests exceeded 60 seconds' }
     $ns2Result = Get-Content -LiteralPath (Join-Path $ns2Output 'dependency-smoke-result.json') -Raw | ConvertFrom-Json

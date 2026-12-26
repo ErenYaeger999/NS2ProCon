@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Reflection;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
@@ -10,34 +11,46 @@ internal static partial class Program
     private const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
     private static readonly string Report = Path.Combine(AppContext.BaseDirectory, "dependency-smoke-result.json");
     private static readonly List<string> Passed = [];
+    private sealed record TestReport(List<string> Passed, string? Error = null);
+    [JsonSourceGenerationOptions(WriteIndented = true, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
+    [JsonSerializable(typeof(TestReport))]
+    private sealed partial class ReportContext : JsonSerializerContext { }
+
     [STAThread]
     private static void Main()
     {
         try {
             if (!Environment.GetCommandLineArgs().Contains("--preview-onboarding")) throw new Exception("Preview isolation is required");
-            if (NS2Pro.Core.ControllerProtocol.CoreAbi != 2) throw new Exception("Unexpected Rust ABI");
-            var assembly = typeof(NS2Pro.App.MainWindow).Assembly;
-            var instanceType = assembly.GetType("NS2Pro.App.Services.SingleInstance")!;
-            using var instance = (IDisposable)Activator.CreateInstance(instanceType, ["Local\\NS2Pro.DependencySmoke." + Guid.NewGuid()])!;
+            if (NS2Pro.Core.ControllerProtocol.CoreAbi != 3) throw new Exception("Unexpected Rust ABI");
+            using var instance = new NS2Pro.App.Services.SingleInstance("Local\\NS2Pro.DependencySmoke." + Guid.NewGuid());
             WinRT.ComWrappersSupport.InitializeComWrappers();
+            if (Environment.GetCommandLineArgs().Contains("--verify-audio")) {
+                using var audio = new NS2Pro.App.Services.WindowsAudioDefaults();
+                _ = audio.ReadDefaults();
+                _ = audio.Endpoints();
+                Passed.Add("Core Audio default roles and endpoints enumerated without changing devices");
+            }
             if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000)) {
                 ExperimentalBleChecks.Run();
                 Passed.Add("Offline 7.5 ms BLE parameter projection and lifetime");
             }
             Application.Start(_ => {
                 SynchronizationContext.SetSynchronizationContext(new DispatcherQueueSynchronizationContext(DispatcherQueue.GetForCurrentThread()));
-                var appType = assembly.GetType("NS2Pro.App.App")!;
-                var app = (Application)Activator.CreateInstance(appType, Private | BindingFlags.Public, null, [instance], null)!;
+                var app = new NS2Pro.App.App(instance);
                 app.UnhandledException += (_, args) => { WriteFailure(args.Exception); args.Handled = true; app.Exit(); };
                 var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
                 timer.Tick += async (_, _) => {
                     timer.Stop();
                     NS2Pro.App.MainWindow? window = null;
                     try {
-                        window = (NS2Pro.App.MainWindow)appType.GetField("window", Private)!.GetValue(app)!;
+                        window = (NS2Pro.App.MainWindow)typeof(NS2Pro.App.App).GetField("window", Private)!.GetValue(app)!;
                         if (window is null) throw new Exception("The real app did not create its window");
                         CheckPreviewDisplay(window);
                         Passed.Add("Actual application XAML resources and native window initialized");
+                        if (Environment.GetCommandLineArgs().Contains("--verify-bluetooth")) {
+                            await NS2Pro.App.Services.ControllerService.CheckBluetoothAsync(enable: false);
+                            Passed.Add("WinRT BLE adapter and radio state read without scanning or pairing");
+                        }
                         var navigation = (Microsoft.UI.Xaml.Controls.NavigationView)window.GetType().GetField("navigation", Private)!.GetValue(window)!;
                         if (navigation.MenuItems.OfType<Microsoft.UI.Xaml.Controls.NavigationViewItem>().Any(x => Equals(x.Tag, "setup"))) throw new Exception("Guide still occupies primary navigation");
                         var footer = navigation.FooterMenuItems.OfType<Microsoft.UI.Xaml.Controls.NavigationViewItem>().ToArray();
@@ -59,6 +72,8 @@ internal static partial class Program
                         }
                         var overviewOptions = Options("overview"); var mappingOptions = Options("mapping");
                         var layoutSettings = (NS2Pro.App.Services.AppSettings)window.GetType().GetField("settings", Private)!.GetValue(window)!;
+                        if (Environment.GetCommandLineArgs().Contains("--verify-screenshot"))
+                            await CheckWindowScreenshot(window, layoutSettings);
                         // The isolated preview file may retain a different persona after an interrupted test.
                         layoutSettings.RequestedOutput = NS2Pro.App.Services.GameOutputMode.Xbox;
                         layoutSettings.SwitchMotionEnabled = layoutSettings.DualSenseMotionEnabled = true;
@@ -282,6 +297,10 @@ internal static partial class Program
                             window.GetType().GetMethod("SelectPage", Private)!.Invoke(window, [page]);
                             window.Content.UpdateLayout();
                             await Task.Delay(360);
+                            if (page == "mapping") {
+                                var card = Field<Microsoft.UI.Xaml.Controls.StackPanel>(window, "page").Children.Single(y=>Descendants(y).OfType<Microsoft.UI.Xaml.Controls.ComboBox>().Any(x=>x.Name=="TouchpadC"));
+                                if(card.Visibility!=Visibility.Collapsed) throw new Exception("Nintendo showed PS mapping");
+                            }
                             if (Environment.GetCommandLineArgs().Contains("--capture-layout"))
                                 await Capture((FrameworkElement)window.Content, $"nintendo-{page}.png");
                         }
@@ -294,6 +313,26 @@ internal static partial class Program
                             throw new Exception("Switching back did not restore the PlayStation sensor switch");
                         previewSettings.SwitchMotionEnabled = true;
                         Passed.Add("Nintendo and PlayStation sensor toggles are synchronized independently");
+                        Navigate(window,"mapping");
+                        await Task.Delay(250);
+                        var touch = Descendants(window.Content).OfType<Microsoft.UI.Xaml.Controls.ComboBox>().Single(x=>x.Name=="TouchpadC");
+                        if(touch.ActualWidth<125 || touch.Items.Count!=6 || touch.SelectedIndex!=0) throw new Exception("PS C mapping missing");
+                        touch.SelectedIndex=3;
+                        if(previewSettings.TouchpadC!=NS2Pro.Core.TouchpadAction.SwipeLeft) throw new Exception("PS C mapping not saved");
+                        touch.SelectedIndex=0;
+                        if (Environment.GetCommandLineArgs().Contains("--capture-layout")) await Capture((FrameworkElement)window.Content,"ps-touchpad.png");
+                        Navigate(window,"overview");
+                        Passed.Add("PS C mapping switches between touchpad press and directional gesture");
+                        Navigate(window,"test");
+                        var rumbleTab = Descendants(window.Content).OfType<Microsoft.UI.Xaml.Controls.RadioButton>().Single(b=>Equals(b.Content,"震动"));
+                        rumbleTab.IsChecked = true;
+                        await Task.Delay(250);
+                        var psDemo = Descendants(window.Content).OfType<Microsoft.UI.Xaml.Controls.Button>().Single(b=>b.Name=="TestDualSenseHd");
+                        if(psDemo.ActualWidth<90 || psDemo.IsEnabled) throw new Exception("PS tactile preview entry must be visible but disabled until connected");
+                        if (Environment.GetCommandLineArgs().Contains("--capture-layout")) await Capture((FrameworkElement)window.Content,"ps-hd-test.png");
+                        Descendants(window.Content).OfType<Microsoft.UI.Xaml.Controls.RadioButton>().Single(b=>Equals(b.Content,"按键与摇杆")).IsChecked=true;
+                        Navigate(window,"overview");
+                        Passed.Add("PS tactile preview visible under DualSense and disabled until a real feedback channel opens");
                         if (optionBorder.Visibility != Visibility.Visible || !Equals(overviewOptions[NS2Pro.Core.ButtonLayout.Positions].Content, "PlayStation"))
                             throw new Exception("Cached overview does not recover PlayStation layout after Nintendo");
                         Passed.Add("Switch 2 Pro has fixed layout, motion and no PlayStation/audio actions. Returning restores PS layout.");
@@ -474,7 +513,7 @@ internal static partial class Program
                                 throw new Exception("Expected app-local runtime module: " + name);
                             Passed.Add("Loaded app-local runtime: " + name);
                         }
-                        File.WriteAllText(Report, JsonSerializer.Serialize(new { Passed }, new JsonSerializerOptions { WriteIndented = true }));
+                        WriteReport();
                         if (Environment.GetCommandLineArgs().Contains("--inspect-overview")) {
                             window.GetType().GetMethod("SelectPage", Private)!.Invoke(window, ["overview"]);
                             await Task.Delay(TimeSpan.FromSeconds(90));
@@ -504,7 +543,40 @@ internal static partial class Program
         Passed.Add($"Secondary display verified at ({pos.X},{pos.Y}), {size.Width} x {size.Height}");
     }
 
-    private static void WriteFailure(Exception error) { File.WriteAllText(Report, JsonSerializer.Serialize(new { Passed, Error = error.ToString() }, new JsonSerializerOptions { WriteIndented = true })); Environment.ExitCode = 1; }
+    // Explicit opt-in. Only capture this test's window, even if the saved preference is a whole display.
+    private static async Task CheckWindowScreenshot(NS2Pro.App.MainWindow window, NS2Pro.App.Services.AppSettings settings)
+    {
+        var original = settings.Screenshots;
+        string folder = Path.Combine(AppContext.BaseDirectory, "截图验证", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        try {
+            settings.Screenshots = new() { Sound = false, Folder = folder, WholeMonitor = true, Enabled = false };
+            await Task.Delay(120);
+            var card = Field<FrameworkElement>(window, "screenshotCard");
+            card.StartBringIntoView(new BringIntoViewOptions { VerticalAlignmentRatio = 0, AnimationDesired = false });
+            await Task.Delay(250);
+            var button = Field<Microsoft.UI.Xaml.Controls.Button>(window, "testScreenshot");
+            await InvokeAsync(button);
+            for (int i = 0; i < 180 && !button.IsEnabled; i++) await Task.Delay(50);
+            var status = Field<Microsoft.UI.Xaml.Controls.TextBlock>(window, "screenshotStatus");
+            if (!button.IsEnabled || !status.Text.StartsWith("已保存 ")) throw new Exception("Screenshot: " + status.Text);
+            var png = Directory.EnumerateFiles(folder,"*.png").Single();
+            using var input = File.OpenRead(png);
+            using var stream = input.AsRandomAccessStream();
+            var image = await Windows.Graphics.Imaging.BitmapDecoder.CreateAsync(stream);
+            if (image.PixelWidth < 300 || image.PixelHeight < 250 ||
+                image.PixelWidth > window.AppWindow.Size.Width || image.PixelHeight > window.AppWindow.Size.Height)
+                throw new Exception("Screenshot dimensions differ from window");
+            var pixels = (await image.GetPixelDataAsync()).DetachPixelData();
+            if (pixels.Where((_, index) => index % 4 == 0).Distinct().Take(8).Count() < 8)
+                throw new Exception("Blank screenshot");
+            Passed.Add($"Windows Graphics Capture: own window PNG {image.PixelWidth}×{image.PixelHeight} in a custom directory");
+        } finally { settings.Screenshots = original; }
+    }
+
+    private static void WriteReport(string? error = null) =>
+        File.WriteAllText(Report, JsonSerializer.Serialize(new TestReport(Passed, error), ReportContext.Default.TestReport));
+    private static void WriteFailure(Exception error) { WriteReport(error.ToString()); Environment.ExitCode = 1; }
     private static IEnumerable<DependencyObject> Descendants(DependencyObject item)
     {
         yield return item;

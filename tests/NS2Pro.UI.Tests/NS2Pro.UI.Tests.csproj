@@ -16,6 +16,8 @@
     <EnableMsixTooling>false</EnableMsixTooling>
     <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
     <StartupObject>Program</StartupObject>
+    <!-- The reflection probes inspect private members in this untrimmed test assembly. -->
+    <NoWarn>$(NoWarn);IL2075</NoWarn>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.WindowsAppSDK.WinUI" Version="2.3.9" />
@@ -25,6 +27,7 @@
     <Compile Include="../../src/NS2Pro.App/**/*.cs" Exclude="../../src/NS2Pro.App/bin/**/*.cs;../../src/NS2Pro.App/obj/**/*.cs;../../src/NS2Pro.App/Program.cs" />
     <ApplicationDefinition Include="../../src/NS2Pro.App/App.xaml" Link="App.xaml" />
     <EmbeddedResource Include="../../installer/prerequisites.json" LogicalName="NS2Pro.App.Prerequisites.json" />
+    <EmbeddedResource Include="../../CHANGELOG.md" LogicalName="NS2Pro.App.Changelog.md" />
     <Content Include="../../third_party/vigem/ViGEmClient.dll" Link="ViGEmClient.dll" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="../../src/NS2Pro.App/Assets/*" Link="Assets/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>

@@ -39,7 +39,7 @@ OutputDir={#SourcePath}..\artifacts\release
 OutputBaseFilename=NS2Pro-{#AppVersion}-win-x64-setup
 SetupIconFile={#PublishDir}\Assets\App.ico
 UninstallDisplayIcon={app}\NS2Pro.exe
-Compression=lzma2
+Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
 AppMutex=Local\NS2Pro.NativeApp
@@ -81,6 +81,7 @@ Filename: "{app}\NS2Pro.exe"; Flags: nowait runasoriginaluser; Check: RestartAft
 var
   DriverNeedsRestart: Boolean;
   UpdatingExistingInstall: Boolean;
+  PreviousInstallDir: String;
 
 function PortableUpdate: Boolean;
 begin
@@ -105,6 +106,33 @@ begin
   UninstallKey := 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{{#AppGuid}}_is1';
   if IsAdminInstallMode then RootKey := HKLM64 else RootKey := HKCU64;
   UpdatingExistingInstall := not PortableUpdate and RegKeyExists(RootKey, UninstallKey);
+  if UpdatingExistingInstall then
+    RegQueryStringValue(RootKey, UninstallKey, 'InstallLocation', PreviousInstallDir);
+end;
+
+{ Never remove similarly named runtime DLLs in a new destination or a portable folder. }
+function CanRemoveOldPayload: Boolean;
+begin
+  Result := UpdatingExistingInstall and (PreviousInstallDir <> '') and
+    (CompareText(RemoveBackslashUnlessRoot(PreviousInstallDir),
+                 RemoveBackslashUnlessRoot(ExpandConstant('{app}'))) = 0) and
+    FileExists(ExpandConstant('{app}\NS2Pro.exe'));
+end;
+
+{ Shared runtime names alone do not identify a file as ours. }
+function CanRemoveRuntime(FileName, ExpectedHash: String): Boolean;
+var
+  Path: String;
+begin
+  Result := False;
+  if not CanRemoveOldPayload then exit;
+  Path := AddBackslash(ExpandConstant('{app}')) + FileName;
+  if not FileExists(Path) then exit;
+  try
+    Result := CompareText(GetSHA256OfFile(Path), ExpectedHash) = 0;
+  except
+    Log('Keeping unreadable runtime file: ' + FileName);
+  end;
 end;
 
 function ShouldSkipPage(PageID: Integer): Boolean;

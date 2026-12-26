@@ -10,6 +10,7 @@ public sealed partial class MainWindow
     private readonly List<Button> rumbleTests = new();
     private TextBlock? rumbleStatus, rumbleTelemetry;
     private Button? rumbleStop;
+    private Grid? psDemo;
 
     private UIElement RumbleTestCard()
     {
@@ -21,7 +22,16 @@ public sealed partial class MainWindow
         rumbleStop = new Button { Content = "立即停止" };
         rumbleStop.Click += (_, _) => controller.StopRumble();
         Grid.SetColumn(rumbleStop, 1); heading.Children.Add(rumbleStop); content.Children.Add(heading);
-        content.Children.Add(Text("轻握手柄，选择一种效果。每次测试会自动停止；测试期间暂停接收游戏震动。", 12, false, AppPalette.Muted));
+        content.Children.Add(Text("轻握手柄，选择一种效果。测试会暂时接管震动，结束后自动恢复。", 12, false, AppPalette.Muted));
+        var preview = new Button { Content = "体验 PS 转 HD", Name = "TestDualSenseHd" };
+        preview.Click += (_, _) => { controller.TestRumble(HapticTest.DualSenseHd); UpdateRumbleStatus(); };
+        rumbleTests.Add(preview);
+        psDemo = ConnectionRow(new StackPanel { Spacing = 4, Children = {
+            Text("PS 触觉转换", 15, true),
+            Text("无需启动游戏。先左侧低频，再右侧高频，最后两侧从低到高，约 2 秒。", 12, false, AppPalette.Muted)
+        } }, preview);
+        psDemo.Visibility = CurrentOutputMode == GameOutputMode.DualSenseExperimental ? Visibility.Visible : Visibility.Collapsed;
+        content.Children.Add(psDemo);
         var buttons = new VariableSizedWrapGrid { Orientation = Orientation.Horizontal, MaximumRowsOrColumns = 6, ItemWidth = 104, ItemHeight = 46 };
         foreach (var (label, pattern) in new[] { ("低频", HapticTest.Low), ("高频", HapticTest.High),
             ("左侧", HapticTest.Left), ("右侧", HapticTest.Right), ("轻点", HapticTest.Click), ("连续短脉冲", HapticTest.Pulses) }) {
@@ -61,6 +71,8 @@ public sealed partial class MainWindow
     private void UpdateRumbleStatus()
     {
         var status = controller.Haptics;
+        bool ps = CurrentOutputMode == GameOutputMode.DualSenseExperimental;
+        if (psDemo is not null) psDemo.Visibility = ps ? Visibility.Visible : Visibility.Collapsed;
         foreach (var button in rumbleTests) button.IsEnabled = controller.Info.Phase == ConnectionPhase.Connected && status.Ready && status.Enabled && settings.RumbleStrength > 0;
         if (rumbleStop is not null) rumbleStop.IsEnabled = status.Ready;
         if (rumbleStatus is not null) rumbleStatus.Text = status.Faulted ? status.Message :
@@ -70,7 +82,9 @@ public sealed partial class MainWindow
             CurrentOutputMode != GameOutputMode.Xbox ? controller.Presentation.EnhancementMessage(controller.ReceivingNativeHaptics) :
             "震动已就绪 · 可选择效果，或在游戏中体验";
         if (rumbleTelemetry is not null) {
-            rumbleTelemetry.Text = CurrentOutputMode != GameOutputMode.Xbox ? $"手柄震动写入 {status.Writes:N0} 次" : status.Ready ? $"游戏反馈 {status.Feedback:N0} 次 · 低频 {status.Low / 255d:P0} / 高频 {status.High / 255d:P0}" : "";
+            rumbleTelemetry.Text = ps ? $"游戏触觉转 HD {status.NintendoWritten:N0} 包 · 手柄震动写入 {status.Writes:N0} 次" :
+                CurrentOutputMode == GameOutputMode.Switch2Pro ? $"手柄震动写入 {status.Writes:N0} 次" :
+                $"游戏反馈 {status.Feedback:N0} 次 · 低频 {status.Low / 255d:P0} / 高频 {status.High / 255d:P0}";
             rumbleTelemetry.Visibility = status.Ready ? Visibility.Visible : Visibility.Collapsed;
         }
     }

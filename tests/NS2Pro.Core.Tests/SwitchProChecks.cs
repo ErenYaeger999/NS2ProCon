@@ -125,7 +125,7 @@ internal static class SwitchProChecks
         Check(SwitchProWire.Feedback(burst) is { IsSilent: true }, "disabled and unadvertised slots cannot energize a motor");
 
         var writes = new System.Collections.Concurrent.ConcurrentQueue<byte[]>();
-        await using (var haptics = new HapticSession((bytes, _) => { writes.Enqueue(bytes); return Task.CompletedTask; }, true, .5)) {
+        await using (var haptics = new HapticSession((bytes, _) => { writes.Enqueue(bytes); return Task.CompletedTask; }, true, .5, nintendo: true)) {
             haptics.SetInputAvailable(true);
             await HapticChecks.Until(() => !writes.IsEmpty);
             haptics.SubmitRich(timeline);

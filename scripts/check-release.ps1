@@ -27,6 +27,10 @@ $ns2Checks.Add('Project MIT license matches the repository LICENSE')
 $ns2Runtime = Get-Content -LiteralPath (Join-Path $ns2Directory 'NS2Pro.runtimeconfig.json') -Raw | ConvertFrom-Json
 if ($ns2Runtime.runtimeOptions.framework -or $ns2Runtime.runtimeOptions.frameworks -or -not $ns2Runtime.runtimeOptions.includedFrameworks) { throw 'Release still depends on a globally installed .NET runtime' }
 $ns2Checks.Add('.NET runtime is self-contained')
+if ($ns2Runtime.runtimeOptions.configProperties.'System.Runtime.InteropServices.BuiltInComInterop.IsSupported' -eq $false) {
+    throw 'Built-in COM interop is required for Core Audio, BLE parameters and screen capture'
+}
+$ns2Checks.Add('The runtime retains built-in COM support')
 foreach ($ns2Unused in @('onnxruntime.dll','DirectML.dll','Microsoft.Windows.AI.MachineLearning.dll','Microsoft.Windows.Search.dll','Microsoft.Windows.Widgets.dll','DWriteCore.dll')) {
     if (Test-Path -LiteralPath (Join-Path $ns2Directory $ns2Unused)) { throw "Unused SDK component in release: $ns2Unused. Use a fresh publish directory." }
 }

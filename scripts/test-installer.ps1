@@ -16,6 +16,10 @@ if ((Test-Path -LiteralPath $work) -or (Test-Path -LiteralPath $key)) { throw 'E
 New-Item -ItemType Directory -Path "$payload\Assets","$payload\Prerequisites",$portable | Out-Null
 Copy-Item -LiteralPath (Join-Path $root 'src\NS2Pro.App\Assets\App.ico') -Destination "$payload\Assets"
 Copy-Item -LiteralPath (Join-Path $root 'installer\ChineseSimplified.isl'),(Join-Path $root 'installer\obsolete-files.iss') -Destination $work
+# Register a known fixture digest in the isolated copy of the migration table.
+Set-Content -LiteralPath "$work\old-runtime.dll" -Value 'Old runtime assembly'
+$digest = (Get-FileHash -LiteralPath "$work\old-runtime.dll" -Algorithm SHA256).Hash
+Add-Content -LiteralPath "$work\obsolete-files.iss" -Value "#emit OldRuntime(""ObsoleteFixture.dll"", ""$digest"")"
 Set-Content -LiteralPath "$payload\Prerequisites\ViGEmBus_1.22.0_x64_x86_arm64.exe" -Value 'Not executable'
 Set-Content -LiteralPath "$payload\release-manifest.json" -Value '{}'
 $script = Get-Content -Raw -LiteralPath (Join-Path $root 'installer\NS2Pro.iss')
@@ -63,16 +67,26 @@ try {
         & $Compiler '/Q' "/O$work" "/F$($stage[0])" "/DPublishDir=$payload" "/DAppVersion=$($stage[1])" "/DAppDisplayName=NS2Pro QA $guid" "/DAppGuid=$guid" "$work\fixture.iss"
         if ($LASTEXITCODE) { throw 'Installer compilation failed' }
     }
+    # A fresh install must not delete unrelated files in the selected directory.
+    New-Item -ItemType Directory -Path $installed | Out-Null
+    Copy-Item -LiteralPath "$work\old-runtime.dll" -Destination "$installed\ObsoleteFixture.dll"
     Invoke-IsolatedSetup "$work\old.exe" "$common /TASKS="""" /DIR=""$installed"" /LOG=""$work\first.log"""
     if ((Get-ItemProperty -LiteralPath $key).DisplayVersion -ne '1.1.0') { throw 'Fresh installation failed' }
+    if (-not (Test-Path -LiteralPath "$installed\ObsoleteFixture.dll")) { throw 'Fresh installation deleted a pre-existing runtime file' }
     foreach ($name in 'NS2Pro.exe','release-manifest.json','version.txt') {
         Copy-Item -LiteralPath (Join-Path $installed $name) -Destination $portable
     }
     Set-Content -LiteralPath "$portable\DirectML.dll" -Value 'Keep this unrelated file'
+    Copy-Item -LiteralPath "$work\old-runtime.dll" -Destination "$portable\ObsoleteFixture.dll"
     Test-ClientUpdate $portable 'portable' "/NS2PORTABLE=1 /DIR=""$portable"""
     if ((Test-Path "$portable\unins*.dat") -or -not (Test-Path -LiteralPath "$portable\DirectML.dll") -or
+        -not (Test-Path -LiteralPath "$portable\ObsoleteFixture.dll") -or
         (Get-ItemProperty -LiteralPath $key).DisplayVersion -ne '1.1.0') { throw 'Portable update affected the local installation or other files' }
+    Set-Content -LiteralPath "$installed\System.Data.dll" -Value 'Different content with the same name'
     Test-ClientUpdate $installed 'installed' ''
+    if ((Test-Path -LiteralPath "$installed\ObsoleteFixture.dll") -or -not (Test-Path -LiteralPath "$installed\System.Data.dll")) {
+        throw 'Runtime migration must remove only the obsolete files from the installed copy'
+    }
     $record = Get-ItemProperty -LiteralPath $key
     if ($record.DisplayVersion -ne '1.2.0' -or $record.InstallLocation.TrimEnd('\') -ne $installed) { throw 'Update did not retain the installed path and scope' }
     Invoke-IsolatedSetup "$work\old.exe" "$common /LOG=""$work\downgrade.log""" $true

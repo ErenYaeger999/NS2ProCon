@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace NS2Pro.App.Services;
 
@@ -40,7 +41,7 @@ public sealed record EnvironmentReport(EnvironmentItem System, EnvironmentItem B
     }
 }
 
-public static class PrerequisiteService
+public static partial class PrerequisiteService
 {
     private static int installing;
     public static bool Installing => Volatile.Read(ref installing) != 0;
@@ -93,7 +94,7 @@ public static class PrerequisiteService
         var folder = Path.Combine(AppContext.BaseDirectory, "Prerequisites");
         await using var manifestStream = typeof(PrerequisiteService).Assembly.GetManifestResourceStream("NS2Pro.App.Prerequisites.json")
             ?? throw new InvalidDataException($"驱动清单缺失，请重新安装{AppIdentity.DisplayName}。");
-        var manifest = await JsonSerializer.DeserializeAsync<PrerequisiteFile[]>(manifestStream, new JsonSerializerOptions { PropertyNameCaseInsensitive = true })
+        var manifest = await JsonSerializer.DeserializeAsync(manifestStream, ManifestJsonContext.Default.PrerequisiteFileArray)
             ?? throw new InvalidDataException($"驱动清单缺失，请重新安装{AppIdentity.DisplayName}。");
         var driver = manifest.Single(x => x.Id == "vigembus");
         if (Path.GetFileName(driver.File) != driver.File) throw new InvalidDataException("驱动文件名无效。");
@@ -114,4 +115,8 @@ public static class PrerequisiteService
     }
 
     private sealed record PrerequisiteFile(string Id, string File, string Sha256);
+
+    [JsonSourceGenerationOptions(GenerationMode = JsonSourceGenerationMode.Metadata, PropertyNameCaseInsensitive = true)]
+    [JsonSerializable(typeof(PrerequisiteFile[]))]
+    private sealed partial class ManifestJsonContext : JsonSerializerContext { }
 }

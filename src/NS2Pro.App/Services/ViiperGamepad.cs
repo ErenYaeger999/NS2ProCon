@@ -24,6 +24,8 @@ public sealed class ViiperGamepad : IGameOutput
     private readonly bool nintendo;
     private TaskCompletionSource? shutdown;
     private long rumbleCommands, rumbleStops, nativeBlocks, nativeActiveBlocks;
+    private long realtimeBlocks, legacyBlocks, ignoredMedia;
+    private int feedbackEpoch;
     private volatile Exception? failure;
     private int disposed;
     public bool FeedbackAvailable => disposed == 0 && failure is null;
@@ -33,7 +35,8 @@ public sealed class ViiperGamepad : IGameOutput
     public string FeedbackSummary {
         get { lock (gate) return nintendo ?
             $"Nintendo HD 震动 · 指令 {Interlocked.Read(ref rumbleCommands)} 次 · 停止 {Interlocked.Read(ref rumbleStops)} 次 · 过期或超限的按键变化 {inputs.Discarded} 次" :
-            $"PlayStation 触觉 · 普通指令 {Interlocked.Read(ref rumbleCommands)} 次 · 停止 {Interlocked.Read(ref rumbleStops)} 次 · 原生采样 {Interlocked.Read(ref nativeBlocks)} 块 · 非零 {Interlocked.Read(ref nativeActiveBlocks)} 块 · 过期或超限的按键变化 {inputs.Discarded} 次"; }
+            $"PlayStation 触觉 · 普通指令 {Interlocked.Read(ref rumbleCommands)} 次 · 停止 {Interlocked.Read(ref rumbleStops)} 次 · 原生采样 {Interlocked.Read(ref nativeBlocks)} 块 · 非零 {Interlocked.Read(ref nativeActiveBlocks)} 块" +
+            $" · 实时 0x84 {Interlocked.Read(ref realtimeBlocks)} 块 · 兼容 0x83 {Interlocked.Read(ref legacyBlocks)} 块 · 跳过媒体副本 {Interlocked.Read(ref ignoredMedia)} 块 · 过期或超限的按键变化 {inputs.Discarded} 次"; }
     }
 
     internal ViiperGamepad(int port, int bus, TcpClient connection, Stream channel, int refreshMilliseconds = 8, bool nintendo = false)
@@ -112,7 +115,7 @@ public sealed class ViiperGamepad : IGameOutput
 
     public void Reset()
     {
-        lock (gate) { inputs.Reset(); WakeWriter(); }
+        lock (gate) { inputs.Reset(); Interlocked.Increment(ref feedbackEpoch); WakeWriter(); }
         if (failure is not null) throw new IOException("清除输入时增强后端已断开", failure);
     }
 
@@ -166,54 +169,135 @@ public sealed class ViiperGamepad : IGameOutput
 
     private async Task ReadAsync()
     {
-        uint? previous = null;
-        long lastMedia = 0;
-        bool hadAudio = false;
         try {
-            if (nintendo) { await ReadNintendoAsync(); return; }
-            var processor = new DualSenseHaptics();
-            var stream = channel;
-            while (!cancellation.IsCancellationRequested) {
-                byte[] header = new byte[DualSenseWire.HeaderSize];
-                await stream.ReadExactlyAsync(header, cancellation.Token);
-                byte[] payload = new byte[DualSenseWire.PayloadLength(header)];
-                await stream.ReadExactlyAsync(payload, cancellation.Token);
-                byte type = DualSenseWire.Validate(header, payload, ref previous);
-                // Recent V5 backends publish the same rear sample in a realtime lane and in
-                // the atomic speaker generation. Consume only 0x83, never stretch it by replaying 0x84.
-                if (type == 0x84 && payload.Length == DualSenseWire.FeedbackSize) continue;
-                int offset;
-                if (type == 0x81 && payload.Length == DualSenseWire.FeedbackSize) offset = 0;
-                else if (type == 0x83 && payload.Length == 2 + DualSenseWire.FeedbackSize + 1920 &&
-                    BinaryPrimitives.ReadUInt16LittleEndian(payload) == DualSenseWire.FeedbackSize) offset = 2;
-                else if (type == 0x85 && payload.Length == 9) continue;
-                else throw new InvalidDataException("VIIPER 后端的反馈格式不兼容；需要提供 VPCM V5 的 VIIPER 版本");
-                if (type == 0x81) {
-                    // V5 compact motors are cumulative caches, even after the game restores
-                    // audio haptics. Only exact USB output commands carry current enables.
-                    // Media snapshots must not renew a stopped compatible-rumble effect.
-                    var command = payload.AsSpan(28, 48);
-                    if (command[0] == 0x02 && payload[76] != 0x36) {
-                        bool compatible = (command[1] & 0x01) != 0 || (command[39] & 0x04) != 0;
-                        Interlocked.Increment(ref rumbleCommands);
-                        if (!compatible || (command[3] == 0 && command[4] == 0)) Interlocked.Increment(ref rumbleStops);
-                        RumbleChanged?.Invoke(compatible ? command[4] : (byte)0, compatible ? command[3] : (byte)0);
-                    }
-                    continue;
-                }
-                int carrier = offset + 76;
-                if (payload[carrier] != 0x36 || payload[carrier + 76] != 0x92 || payload[carrier + 77] != 64)
-                    throw new InvalidDataException("VIIPER 后端没有有效的原生触觉采样");
-                if (lastMedia != 0 && Stopwatch.GetElapsedTime(lastMedia).TotalMilliseconds > 100) { processor.Reset(); hadAudio = false; }
-                lastMedia = Stopwatch.GetTimestamp();
-                var frame = processor.Process(payload.AsSpan(carrier + 78, 64));
-                Interlocked.Increment(ref nativeBlocks);
-                if (!frame.IsSilent) Interlocked.Increment(ref nativeActiveBlocks);
-                if (!frame.IsSilent || hadAudio) NativeHaptics?.Invoke(frame);
-                hadAudio = !frame.IsSilent;
-            }
+            if (nintendo) await ReadNintendoAsync();
+            else await ReadDualSenseAsync();
         } catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
         catch (Exception error) { Fail(error); }
+    }
+
+    private void ReadMotors(ReadOnlySpan<byte> payload)
+    {
+        // Only an exact USB command carries current motor enables. Neither the
+        // compact motor cache nor a media snapshot may revive a stopped effect.
+        var command = payload.Slice(28, 48);
+        if (command[0] != 0x02 || payload[76] == 0x36) return;
+        bool compatible = (command[1] & 0x01) != 0 || (command[39] & 0x04) != 0;
+        Interlocked.Increment(ref rumbleCommands);
+        if (!compatible || (command[3] == 0 && command[4] == 0)) Interlocked.Increment(ref rumbleStops);
+        RumbleChanged?.Invoke(compatible ? command[4] : (byte)0, compatible ? command[3] : (byte)0);
+    }
+
+    private async Task ReadDualSenseAsync()
+    {
+        const int MediaLength = 2 + DualSenseWire.FeedbackSize + 1920;
+        const int MaxGapMilliseconds = 35;
+        var token = cancellation.Token;
+        byte[] header = new byte[DualSenseWire.HeaderSize], buffer = new byte[MediaLength];
+        uint? previous = null;
+        async ValueTask<byte> ReadFrameAsync()
+        {
+            await channel.ReadExactlyAsync(header, token);
+            int size = DualSenseWire.PayloadLength(header);
+            if (size > buffer.Length) throw new InvalidDataException("VIIPER 反馈帧过大");
+            await channel.ReadExactlyAsync(buffer.AsMemory(0, size), token);
+            var payload = buffer.AsSpan(0, size);
+            byte type = DualSenseWire.Validate(header, payload, ref previous);
+            return type switch {
+                0x81 or 0x84 when size == DualSenseWire.FeedbackSize => type,
+                0x83 when size == MediaLength && BinaryPrimitives.ReadUInt16LittleEndian(payload) == DualSenseWire.FeedbackSize => type,
+                0x85 when size == 9 => type,
+                _ => throw new InvalidDataException("VIIPER 后端的反馈格式不兼容；需要提供 VPCM V5 的 VIIPER 版本")
+            };
+        }
+
+        var processor = new DualSenseHaptics();
+        bool realtime = false, legacy = false, hadAudio = false;
+        long lastAt = 0;
+        int epoch = Volatile.Read(ref feedbackEpoch);
+        byte? counter = null;
+        void Consume(ReadOnlySpan<byte> carrier)
+        {
+            long now = Stopwatch.GetTimestamp();
+            int currentEpoch = Volatile.Read(ref feedbackEpoch);
+            // The inner counter can skip when VIIPER evicts media before framing.
+            // It has its own clock on each lane. Never bridge a gap with old PCM.
+            byte? next = carrier[2] == 0x91 && carrier[3] == 7 ? carrier[10] : null;
+            if (epoch != currentEpoch || (lastAt != 0 && Stopwatch.GetElapsedTime(lastAt, now).TotalMilliseconds > MaxGapMilliseconds) ||
+                (counter.HasValue && next.HasValue && next.Value != unchecked((byte)(counter.Value + 1)))) {
+                processor.Reset();
+                hadAudio = false;
+            }
+            counter = next;
+            epoch = currentEpoch;
+            lastAt = now;
+            var frame = processor.Process(carrier.Slice(78, 64), legacy: !realtime);
+            if (realtime) Interlocked.Increment(ref realtimeBlocks);
+            else Interlocked.Increment(ref legacyBlocks);
+            Interlocked.Increment(ref nativeBlocks);
+            if (!frame.IsSilent) Interlocked.Increment(ref nativeActiveBlocks);
+            // Preserve the first timed silence. An idle audio endpoint must not
+            // keep the native stream alive or take over compatible motor output.
+            if (!frame.IsSilent || hadAudio) NativeHaptics?.Invoke(frame);
+            hadAudio = !frame.IsSilent;
+        }
+
+        // The first 480-frame speaker packet can precede the first 512-frame
+        // haptic block. Probe once, for at most one more media frame or 15 ms.
+        // A legacy backend sending a single short effect must still be heard.
+        byte[]? pending = null;
+        long pendingAt = 0;
+        Task? probe = null;
+        void SelectLegacy()
+        {
+            legacy = true;
+            if (!token.IsCancellationRequested && epoch == Volatile.Read(ref feedbackEpoch) &&
+                Stopwatch.GetElapsedTime(pendingAt).TotalMilliseconds <= MaxGapMilliseconds) Consume(pending);
+            pending = null;
+            probe = null;
+        }
+        while (!token.IsCancellationRequested) {
+            if (probe is { IsCompleted: true }) SelectLegacy();
+            byte type;
+            if (probe is null) type = await ReadFrameAsync();
+            else {
+                var reading = ReadFrameAsync().AsTask();
+                if (await Task.WhenAny(reading, probe) == probe && !token.IsCancellationRequested) SelectLegacy();
+                type = await reading;
+            }
+            if (type == 0x85) continue;
+            if (type == 0x81) { ReadMotors(buffer); continue; }
+            var carrier = buffer.AsSpan((type == 0x83 ? 2 : 0) + 76, 142);
+            if (carrier[0] != 0x36 || carrier[76] != 0x92 || carrier[77] != 64)
+                throw new InvalidDataException("VIIPER 后端没有有效的原生触觉采样");
+            if (type == 0x84) {
+                // Real-time capability is fixed for this stream. Do not switch
+                // back to the lagging, periodically zero-padded 0x83 snapshots.
+                if (!realtime) {
+                    if (pending is not null) Interlocked.Increment(ref ignoredMedia);
+                    pending = null;
+                    probe = null;
+                    if (legacy) {
+                        if (hadAudio) NativeHaptics?.Invoke(default);
+                        hadAudio = false;
+                        processor.Reset();
+                        counter = null;
+                    }
+                    realtime = true;
+                }
+            } else if (realtime) {
+                Interlocked.Increment(ref ignoredMedia);
+                continue;
+            } else if (pending is not null) SelectLegacy();
+            else if (!legacy) {
+                epoch = Volatile.Read(ref feedbackEpoch);
+                pendingAt = Stopwatch.GetTimestamp();
+                pending = carrier.ToArray();
+                probe = Task.Delay(15, token);
+                continue;
+            }
+            Consume(carrier);
+        }
     }
 
     private void Fail(Exception error)

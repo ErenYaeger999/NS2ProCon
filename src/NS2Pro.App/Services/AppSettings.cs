@@ -1,19 +1,20 @@
 using NS2Pro.Core;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace NS2Pro.App.Services;
 
 public enum GameOutputMode { Xbox, DualSenseExperimental, Switch2Pro }
 
-public sealed record ScreenshotOptions
+// The generated JSON reader uses constructor defaults for fields missing in older profiles.
+public sealed record ScreenshotOptions(
+    bool Enabled = true,
+    bool WholeMonitor = false,
+    bool NintendoPassthrough = false,
+    bool Sound = false,
+    bool Vibration = true,
+    string Folder = "")
 {
-    public bool Enabled { get; init; } = true;
-    public bool WholeMonitor { get; init; }
-    public bool NintendoPassthrough { get; init; }
-    public bool Sound { get; init; }
-    public bool Vibration { get; init; } = true;
-    public string Folder { get; init; } = "";
-
     public bool AppliesTo(GameOutputMode output) =>
         Enabled && (output != GameOutputMode.Switch2Pro || !NintendoPassthrough);
 }
@@ -31,12 +32,16 @@ internal static class GameOutputNames
     };
 }
 
-public sealed class AppSettings
+public sealed partial class AppSettings
 {
+    // Nest the generated context so only AppSettings can write the private macro setters.
+    [JsonSourceGenerationOptions(GenerationMode = JsonSourceGenerationMode.Metadata, WriteIndented = true)]
+    [JsonSerializable(typeof(AppSettings))]
+    private sealed partial class SettingsJsonContext : JsonSerializerContext { }
+
     // Capture under stateGate, then release it before disk I/O. The BLE input path can
     // keep reading layout and deadzone while another thread saves a calibration.
     private readonly object stateGate = new(), saveGate = new();
-    private static readonly JsonSerializerOptions WriteOptions = new() { WriteIndented = true };
     private string? storagePath;
     private long addressRevision;
     internal string? LoadWarning { get; private set; }
@@ -55,9 +60,9 @@ public sealed class AppSettings
             }
         }
     }
-    [System.Text.Json.Serialization.JsonInclude]
+    [JsonInclude]
     public RearMacro? MacroGL { get { lock (stateGate) return field; } private set { lock (stateGate) field = value; } }
-    [System.Text.Json.Serialization.JsonInclude]
+    [JsonInclude]
     public RearMacro? MacroGR { get { lock (stateGate) return field; } private set { lock (stateGate) field = value; } }
     public void SetRearMacro(bool left, RearMacro? macro)
     {
@@ -184,13 +189,14 @@ public sealed class AppSettings
         var root = document.RootElement;
         if (root.ValueKind != JsonValueKind.Object) return new() { LoadWarning = DamagedFile };
         AppSettings settings;
-        try { settings = root.Deserialize<AppSettings>()!; }
+        var context = SettingsJsonContext.Default;
+        try { settings = root.Deserialize(context.AppSettings)!; }
         catch (JsonException) {
             // Salvage readable fields without silently rewriting the source document.
             settings = new() { LoadWarning = DamagedFile };
-            foreach (var property in JsonSerializerOptions.Default.GetTypeInfo(typeof(AppSettings)).Properties) {
+            foreach (var property in context.AppSettings.Properties) {
                 if (property.Set is null || !root.TryGetProperty(property.Name, out var value)) continue;
-                try { property.Set(settings, value.Deserialize(property.PropertyType)); }
+                try { property.Set(settings, value.Deserialize(property.PropertyType, context)); }
                 catch (JsonException) { }
             }
         }
@@ -275,7 +281,7 @@ public sealed class AppSettings
             AppSettings snapshot;
             lock (stateGate) snapshot = (AppSettings)MemberwiseClone();
             change?.Invoke(snapshot);
-            AtomicFile.Write(storagePath ?? FilePath, JsonSerializer.Serialize(snapshot, WriteOptions));
+            AtomicFile.Write(storagePath ?? FilePath, JsonSerializer.Serialize(snapshot, SettingsJsonContext.Default.AppSettings));
             // Do not let an unsuccessful save appear in the next session as a saved calibration.
             if (change is not null) lock (stateGate) change(this);
         }

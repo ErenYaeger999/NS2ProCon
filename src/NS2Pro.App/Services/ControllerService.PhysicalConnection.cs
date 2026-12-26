@@ -126,7 +126,7 @@ public sealed partial class ControllerService
             var vibration = characteristics.FirstOrDefault(x => x.Uuid == vibrationUuid);
             var leftVibration = left?.FirstOrDefault(x => x.Uuid == JoyLeftRumble);
             var motionInput = characteristics.FirstOrDefault(x => x.Uuid == MotionProtocol.InputUuid);
-            var rumble = OpenFeedback(output, vibration, leftVibration, session.Mode == GameOutputMode.Switch2Pro);
+            var rumble = OpenFeedback(output, vibration, leftVibration, session.Mode);
             void NativeFeedback(HapticFrame frame) {
                 if (!physical.IsOpen) return;
                 if (!frame.IsSilent) Interlocked.Exchange(ref owner.nativeHapticAt, Stopwatch.GetTimestamp());
@@ -159,10 +159,13 @@ public sealed partial class ControllerService
                     hapticWork = rumble.WhenSettled;
                     if (!hapticWork.IsCompleted) AppLog.Write("warn", "蓝牙震动写入尚未结束，重连前须等待该请求完成");
                     var statistics = rumble.Status;
-                    AppLog.Write("info", $"本次震动：XInput 反馈 {statistics.Feedback} 次 · 写入 {statistics.Writes} 次 · 合并 {statistics.Coalesced} 次 · 最慢写入 {statistics.MaxWriteMilliseconds:F1} ms");
+                    string motors = enhanced ? "PlayStation 兼容反馈" : "XInput 反馈";
+                    AppLog.Write("info", $"本次震动 · {motors} {statistics.Feedback} 次 · 写入 {statistics.Writes} 次 · 合并 {statistics.Coalesced} 次 · 最慢写入 {statistics.MaxWriteMilliseconds:F1} ms");
                     if (output is ViiperGamepad nativeOutput) AppLog.Write("info", nativeOutput.FeedbackSummary);
-                    if (session.Mode == GameOutputMode.Switch2Pro)
-                        AppLog.Write("info", $"Nintendo HD 非静音包 · 已写入 {statistics.NintendoWritten} · 过期或超限 {statistics.NintendoDropped} · 停止时取消 {statistics.NintendoCancelled}");
+                    if (session.Mode is GameOutputMode.Switch2Pro or GameOutputMode.DualSenseExperimental) {
+                        string source = session.Mode == GameOutputMode.Switch2Pro ? "Nintendo HD" : "PlayStation 转 HD";
+                        AppLog.Write("info", $"{source} 非静音包 · 已写入 {statistics.NintendoWritten} · 过期或超限 {statistics.NintendoDropped} · 停止时取消 {statistics.NintendoCancelled}");
+                    }
                 }
                 owner.haptics = null; owner.hapticMessage = "连接手柄后可测试震动";
                 Interlocked.Exchange(ref owner.nativeHapticAt, 0);
@@ -170,7 +173,7 @@ public sealed partial class ControllerService
         }
 
         private HapticSession? OpenFeedback(IGameOutput output, GattCharacteristic? vibration,
-            GattCharacteristic? leftVibration, bool nintendo)
+            GattCharacteristic? leftVibration, GameOutputMode mode)
         {
             static bool Writable(GattCharacteristic? c) => c?.CharacteristicProperties.HasFlag(GattCharacteristicProperties.WriteWithoutResponse) == true;
             if (!output.FeedbackAvailable || (!Writable(vibration) && !Writable(leftVibration))) {
@@ -192,7 +195,8 @@ public sealed partial class ControllerService
                         JoyConSession.Rumble(packet, left: true), cancellationToken) : Task.CompletedTask;
                     await Task.WhenAll(primary, secondary);
                 }
-            }, settings.RumbleEnabled, settings.RumbleStrength, text => AppLog.Write("warn", text), nintendo);
+            }, settings.RumbleEnabled, settings.RumbleStrength, text => AppLog.Write("warn", text),
+                nintendo: mode == GameOutputMode.Switch2Pro, dualSense: mode == GameOutputMode.DualSenseExperimental);
 
             static async Task WriteAsync(GattCharacteristic channel, byte[] bytes, CancellationToken cancellationToken)
             {

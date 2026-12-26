@@ -20,8 +20,7 @@ internal sealed class NintendoHapticStream
     internal void Enqueue(HapticFrame frame, long now)
     {
         if (packets.Count == Capacity) {
-            packets.Dequeue();
-            Dropped++;
+            if (!packets.Dequeue().Frame.IsSilent) Dropped++;
         }
         packets.Enqueue((frame, now));
     }
@@ -29,8 +28,7 @@ internal sealed class NintendoHapticStream
     internal void DiscardStale(long now)
     {
         while (packets.TryPeek(out var pending) && now - pending.Time > MaxAge) {
-            packets.Dequeue();
-            Dropped++;
+            if (!packets.Dequeue().Frame.IsSilent) Dropped++;
         }
     }
 
@@ -38,8 +36,8 @@ internal sealed class NintendoHapticStream
 
     internal void Clear()
     {
-        Cancelled += packets.Count;
-        packets.Clear();
+        while (packets.TryDequeue(out var pending))
+            if (!pending.Frame.IsSilent) Cancelled++;
     }
 }
 

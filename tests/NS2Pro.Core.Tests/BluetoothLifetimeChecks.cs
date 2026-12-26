@@ -233,7 +233,7 @@ internal static class BluetoothLifetimeChecks
 
     private static async Task CheckJoyPairAsync(Action<bool, string> check)
     {
-        check(ControllerProtocol.CoreAbi == 2, "managed bindings match the Rust ABI");
+        check(ControllerProtocol.CoreAbi == 3, "managed bindings match the Rust ABI");
         check(ControllerProtocol.CalibrationSlots(false) == (0x1fc042u, 0x130a8u) &&
             ControllerProtocol.CalibrationSlots(true) == (0x1fc062u, 0x130e8u), "user and factory calibration slots");
         var data = Convert.FromHexString("0100037E0567200001000000000000000F00000000000000");

@@ -12,7 +12,7 @@ extern "C" {
  * Use one monotonic timebase per session, with hz ticks per second.
  * Byte writes return length (0 on failure). Other uint32_t results are
  * 1=success, 0=rejected unless specified. Always check the ABI before use. */
-#define NS2P_ABI_VERSION 2
+#define NS2P_ABI_VERSION 3
 typedef struct { const uint8_t *ptr; size_t len; } ns2p_bytes;
 typedef struct { uint8_t *ptr; size_t len; } ns2p_buffer;
 typedef struct { double x,y; } ns2p_axis;
@@ -50,6 +50,8 @@ typedef struct { int64_t observed_at; uint32_t counter; } ns2p_sequence;
 typedef struct { double low,high; uint16_t low_code,high_code; } ns2p_sample;
 typedef struct { ns2p_sample samples[3]; uint32_t extra; } ns2p_motor;
 typedef struct { ns2p_motor left,right; } ns2p_frame;
+/* Zero-initialize once per stream and clear on discontinuity. */
+typedef struct { int8_t history[64][2]; uint32_t pending, stride, band[2]; } ns2p_pcm_state;
 
 /* Modes 0 Pro, 1 Joy-Con 2 pair */
 typedef struct {
@@ -67,12 +69,13 @@ uint32_t ns2p_joy_submit(ns2p_set *state,uint8_t source,ns2p_bytes data,
 uint32_t ns2p_joy_rumble(ns2p_bytes packet,uint32_t left,ns2p_buffer out);
 
 uint32_t ns2p_abi_version(void);
-uint32_t ns2p_check_layout(const uint32_t sizes[13]);
+uint32_t ns2p_check_layout(const uint32_t sizes[14]);
 static inline int ns2p_compatible(void) {
     const uint32_t sizes[] = {
         sizeof(ns2p_bytes),sizeof(ns2p_axis),sizeof(ns2p_cal),sizeof(ns2p_config),
         sizeof(ns2p_pad),sizeof(ns2p_input),sizeof(ns2p_vector),sizeof(ns2p_reading),
-        sizeof(ns2p_tracker),sizeof(ns2p_sequence),sizeof(ns2p_motor),sizeof(ns2p_frame),sizeof(ns2p_set)
+        sizeof(ns2p_tracker),sizeof(ns2p_sequence),sizeof(ns2p_motor),sizeof(ns2p_frame),sizeof(ns2p_set),
+        sizeof(ns2p_pcm_state)
     };
     return ns2p_abi_version()==NS2P_ABI_VERSION && ns2p_check_layout(sizes);
 }
@@ -104,7 +107,8 @@ uint32_t ns2p_output(uint32_t kind,uint32_t buttons,const ns2p_pad *pad,const ns
 uint32_t ns2p_xbox(uint8_t low,uint8_t high,ns2p_frame *out);
 uint32_t ns2p_rumble(const ns2p_frame *frame,uint8_t sequence,double strength,ns2p_buffer out);
 int32_t ns2p_feedback(ns2p_bytes data,ns2p_frame *out); /* -1 invalid, 0 LED only, 1 rumble */
-uint32_t ns2p_pcm(ns2p_bytes previous,ns2p_bytes current,ns2p_frame *out);
+/* One signed stereo block (32 pairs at 3 kHz). 0 = live, 1 = legacy 10 ms VPCM. */
+uint32_t ns2p_pcm_stream(ns2p_pcm_state *state,ns2p_bytes block,uint32_t legacy,ns2p_frame *out);
 int64_t ns2p_duration(uint32_t pattern); /* 100 ns ticks */
 int64_t ns2p_step(uint32_t pattern,int64_t elapsed,ns2p_frame *out); /* ticks to next transition */
 #ifdef __cplusplus

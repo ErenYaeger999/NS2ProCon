@@ -139,7 +139,7 @@ Assert-ReleaseInventory $ns2Publish $ns2Inventory
 if ($LASTEXITCODE -ne 0) { throw 'Installer compilation failed' }
 $ns2Zip = Join-Path $ns2ReleaseFolder "NS2Pro-$ns2Version-win-x64-portable.zip"
 Assert-ReleaseInventory $ns2Publish $ns2Inventory
-Compress-Archive -LiteralPath (Get-ChildItem -LiteralPath $ns2Publish -Force).FullName -DestinationPath $ns2Zip -CompressionLevel Optimal -Force
+New-ReleaseArchive $ns2Publish $ns2Zip
 $ns2Setup = Join-Path $ns2ReleaseFolder "NS2Pro-$ns2Version-win-x64-setup.exe"
 $ns2Outputs = @($ns2Setup, $ns2Zip) | ForEach-Object { [pscustomobject]@{ File = Split-Path -Leaf $_; Sha256 = (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash } }
 $ns2Outputs | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $ns2ReleaseFolder "NS2Pro-$ns2Version-checksums.json") -Encoding utf8

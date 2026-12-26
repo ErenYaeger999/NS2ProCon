@@ -4,7 +4,7 @@ use crate::{
     haptics::{self, Feedback, Frame},
     input::{self, Calibration, Config, Input, Pad, Report, Stick},
     motion::{self, Reading, Tracker, Vector},
-    output,
+    output, pcm,
     protocol::{self, Command},
     stream::{self, Sequence},
 };
@@ -57,11 +57,11 @@ fn put<T>(out: Out<T>, value: Option<T>) -> u32 {
 
 #[no_mangle]
 pub extern "C" fn ns2p_abi_version() -> u32 {
-    2
+    3
 }
 
 #[no_mangle]
-pub extern "C" fn ns2p_check_layout(sizes: Option<&[u32; 13]>) -> u32 {
+pub extern "C" fn ns2p_check_layout(sizes: Option<&[u32; 14]>) -> u32 {
     let actual = [
         size_of::<Bytes>(),
         size_of::<Stick>(),
@@ -76,6 +76,7 @@ pub extern "C" fn ns2p_check_layout(sizes: Option<&[u32; 13]>) -> u32 {
         size_of::<haptics::Motor>(),
         size_of::<Frame>(),
         size_of::<joy::Set>(),
+        size_of::<pcm::Stream>(),
     ]
     .map(|v| v as u32);
     u32::from(sizes == Some(&actual))
@@ -257,8 +258,16 @@ pub extern "C" fn ns2p_feedback(data: Bytes, out: Out<Frame>) -> i32 {
     }
 }
 #[no_mangle]
-pub extern "C" fn ns2p_pcm(previous: Bytes, current: Bytes, out: Out<Frame>) -> u32 {
-    put(out, haptics::analyze_pcm(previous.read(), current.read()))
+pub extern "C" fn ns2p_pcm_stream(
+    state: Out<pcm::Stream>,
+    block: Bytes,
+    legacy: u32,
+    out: Out<Frame>,
+) -> u32 {
+    let (Some(stream), Some(frame), 0..=1) = (state, out, legacy) else {
+        return 0;
+    };
+    put(Some(frame), stream.push(block.read(), legacy == 1))
 }
 #[no_mangle]
 pub extern "C" fn ns2p_duration(pattern: u32) -> i64 {

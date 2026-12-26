@@ -15,7 +15,8 @@ Rust 可直接调用各模块。其他语言通过 [C 头文件](include/ns2pro_
 | input | 0x09 与 0x05/FD2、原始按键、摇杆、死区、电量、背键、两套布局 |
 | joy | 左右合并、分侧电量和双马达震动 |
 | stream / motion | 去重、断流恢复判定、六轴解码、静置校准和偏置扣除 |
-| haptics | 双频、三段 HD 震动、实验 PCM 转换、测试波形及 BLE 编码 |
+| haptics | 双频、三段 HD 震动、测试波形及 BLE 编码 |
+| pcm | DualSense 触觉的左右独立音高分析、瞬态检测和 5 毫秒分段 |
 | output | Nintendo 与 DualSense 输入载荷，传输封装由宿主完成 |
 
 ## 接入约定
@@ -28,3 +29,5 @@ Rust 可直接调用各模块。其他语言通过 [C 头文件](include/ns2pro_
 协议测试使用 Windows 与 Android 已有样本。MIT 许可见 [LICENSE](LICENSE)。
 
 Joy-Con 2 接入使用 ABI 2。每个组合单独持有 Set，双只模式从右侧接收六轴。传入原生报告 7 或 8，主侧切到 FD2 时传 5。每次转发前须收到两边 250 ms 内的有效输入。宿主用 ns2p_joy_ready 定时检查并在超时时回中，切换报告时用 ns2p_joy_reset 清除旧状态。
+
+ABI 3 将旧的单帧 PCM 接口替换成 `ns2p_pcm_stream`。每条流使用独立、初始全零的 `ns2p_pcm_state`，出现跳号、断流或切换设备时清零。每次传入 32 对交错的 3 kHz 有符号 8 位左右触觉样本。实时模式按每 15 个采样点生成一个时隙，余数带入下一批。旧版 10 毫秒媒体通道设置 legacy=1，每次输出两个时隙。宿主按时隙数量调度，每个多段包只发送一次。

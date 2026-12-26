@@ -39,8 +39,9 @@ internal static class NativeHapticChecks
         }
         processor.Process(tone.AsSpan(0, 64));
         var frame = processor.Process(tone.AsSpan(64, 64));
-        Check(frame.Left.LowFrequency == HapticProtocol.LowCarrierCode && frame.Right.HighFrequency == HapticProtocol.HighCarrierCode,
-            "analysis Hertz never masquerades as Nintendo wire controls; validated carriers retain independent band energy");
+        Check(frame.Left.LowFrequency is >= 381 and <= 387 && frame.Right.HighFrequency is >= 508 and <= 511 &&
+              frame.Left.SampleCount == 2 && frame.Right.SampleCount == 2,
+            "160 and 400 Hz retain independent pitch with bounded Nintendo wire codes and multiple time slots");
         Check(frame.Left.LowAmplitude > .3 && frame.Right.HighAmplitude > .3 && frame.Left.HighAmplitude < .1 && frame.Right.LowAmplitude < .1, "bands stay distinct with bounded gain");
         processor.Reset();
         Check(processor.Process(new byte[64]).IsSilent, "new audio epochs contain no stale samples");

@@ -3,7 +3,7 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <LangVersion>latest</LangVersion>
-    <Version>1.4.0</Version>
+    <Version>1.5.0</Version>
     <AppDisplayName>NS2Pro手柄PC连接器</AppDisplayName>
     <Authors>NS2ProCon contributors</Authors>
     <Copyright>Copyright (c) 2026 ErenYaeger999 and NS2ProCon contributors</Copyright>
@@ -16,6 +16,14 @@
     <Title>$(AppDisplayName)</Title>
     <AssemblyTitle>$(AppDisplayName)</AssemblyTitle>
     <Description>$(AppDisplayName)</Description>
+  </PropertyGroup>
+  <!-- Restore and publish must agree on ILLink even when restore uses Debug.
+       Trim annotated dependencies only. Keep the app, BLE COM wrappers and
+       the Core Audio / Graphics Capture COM interfaces intact. -->
+  <PropertyGroup Condition="'$(MSBuildProjectName)' == 'NS2Pro.App' Or '$(MSBuildProjectName)' == 'NS2Pro.UI.Tests'">
+    <PublishTrimmed>true</PublishTrimmed>
+    <TrimMode>partial</TrimMode>
+    <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)' == 'Release'">
     <DebugType>none</DebugType>

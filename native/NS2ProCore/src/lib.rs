@@ -6,5 +6,6 @@ pub mod input;
 pub mod joy;
 pub mod motion;
 pub mod output;
+pub mod pcm;
 pub mod protocol;
 pub mod stream;

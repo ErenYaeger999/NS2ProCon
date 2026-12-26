@@ -1,9 +1,16 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace NS2Pro.App.Services;
 
-internal static class RebootRequirement
+internal static partial class RebootRequirement
 {
+    private readonly record struct RestartMarker(long Boot);
+
+    [JsonSourceGenerationOptions(GenerationMode = JsonSourceGenerationMode.Metadata)]
+    [JsonSerializable(typeof(RestartMarker))]
+    private sealed partial class RestartJsonContext : JsonSerializerContext { }
+
     private static readonly object Gate = new();
     private static readonly Dictionary<string, string> Warnings = new(StringComparer.OrdinalIgnoreCase);
     private static long Boot => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - Environment.TickCount64;
@@ -16,7 +23,7 @@ internal static class RebootRequirement
     public static void Mark(string file)
     {
         lock (Gate) {
-            AtomicFile.Write(file, JsonSerializer.Serialize(new { Boot }));
+            AtomicFile.Write(file, JsonSerializer.Serialize(new RestartMarker(Boot), RestartJsonContext.Default.RestartMarker));
             Warnings.Remove(file);
         }
     }

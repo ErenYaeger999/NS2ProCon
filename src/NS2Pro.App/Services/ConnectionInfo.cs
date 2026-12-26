@@ -64,7 +64,7 @@ internal sealed record ConnectionPresentation(ConnectionInfo Info, GameOutputMod
 
     internal string OutputHint => Requested switch {
         GameOutputMode.Switch2Pro => "保留任天堂原生键位。六轴和 HD 震动需要游戏或模拟器支持二代 Pro。",
-        GameOutputMode.DualSenseExperimental => "支持 PS 原生触觉和六轴。连接时会创建虚拟音频设备，游戏可能显示 PS 图标。",
+        GameOutputMode.DualSenseExperimental => "支持六轴，可将 PS 原生触觉转为 HD 震动。连接时会创建虚拟音频设备，游戏可能显示 PS 图标。",
         _ => "适合大多数 PC 游戏，支持 XInput 和普通震动。在「按键映射」选 Nintendo 布局，按 A 就会输出 A。"
     };
 
@@ -72,7 +72,7 @@ internal sealed record ConnectionPresentation(ConnectionInfo Info, GameOutputMod
         ConnectionPhase.Connected when Nintendo =>
             receiving ? "正在接收 Nintendo HD 震动" : "Switch 2 Pro 已连接，等待游戏发送震动",
         ConnectionPhase.Connected when PlayStation => AudioWarning ??
-            (receiving ? "正在接收 PlayStation 原生触觉" : "DualSense 已连接，等待游戏反馈"),
+            (receiving ? "正在将 PS 原生触觉转为 HD 震动" : "DualSense 已连接，等待游戏反馈"),
         ConnectionPhase.WaitingForInput => "输入已暂停，正在等待新数据。",
         ConnectionPhase.Stopping => "正在断开并释放虚拟手柄…",
         _ when Fallback => FallbackMessage,

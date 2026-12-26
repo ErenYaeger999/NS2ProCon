@@ -70,17 +70,16 @@ public static class DualSenseWire
 /// <summary>Experimental stereo PCM-to-parametric-LRA approximation, not lossless HD Rumble 2.</summary>
 public sealed class DualSenseHaptics
 {
-    private readonly byte[] previous = new byte[64];
+    private RustCore.PcmStream stream;
 
-    public unsafe HapticFrame Process(ReadOnlySpan<byte> pcm)
+    public unsafe HapticFrame Process(ReadOnlySpan<byte> pcm, bool legacy = false)
     {
-        fixed (byte* old = previous, current = pcm) {
-            if (RustCore.ns2p_pcm(new(old, previous.Length), new(current, pcm.Length), out var frame) == 0)
+        fixed (byte* current = pcm) {
+            if (RustCore.ns2p_pcm_stream(ref stream, new(current, pcm.Length), legacy ? 1u : 0u, out var frame) == 0)
                 throw new InvalidDataException("原生触觉采样长度应为 64 字节");
-            pcm.CopyTo(previous);
             return frame;
         }
     }
 
-    public void Reset() => Array.Clear(previous);
+    public void Reset() => stream = default;
 }

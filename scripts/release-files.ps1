@@ -16,13 +16,29 @@ function Assert-OutsideReleaseDirectory([string]$Directory, [string]$Destination
     }
 }
 
+function New-ReleaseArchive([string]$Directory, [string]$Destination) {
+    Assert-OutsideReleaseDirectory $Directory $Destination
+    # Keep standard ZIP/Deflate and publish only a complete archive.
+    $level = [IO.Compression.CompressionLevel]::Optimal
+    if ([Enum]::IsDefined([IO.Compression.CompressionLevel], 'SmallestSize')) {
+        $level = [IO.Compression.CompressionLevel]::SmallestSize
+    }
+    $temp = "$Destination.$([Guid]::NewGuid().ToString('N')).tmp"
+    try {
+        [IO.Compression.ZipFile]::CreateFromDirectory($Directory, $temp, $level, $false)
+        [IO.File]::Move($temp, $Destination, $true)
+    } finally {
+        if (Test-Path -LiteralPath $temp -PathType Leaf) { Remove-Item -LiteralPath $temp }
+    }
+}
+
 function Get-ReleaseInventory([string]$Directory) {
     $root = (Get-Item -LiteralPath $Directory -Force).FullName
     $forbidden = @('settings.json', 'session.log.previous', '.env', 'Start-PC.cmd', 'backend.key',
                    'driver-restart.json', 'vigem-restart.json', 'bridge-last-session.json', 'release-manifest.json')
     foreach ($item in Get-ChildItem -LiteralPath $root -Recurse -Force) {
         $relative = [IO.Path]::GetRelativePath($root, $item.FullName).Replace('\', '/')
-        # Compress-Archive skips hidden files. Both packages must contain the same payload.
+        # Both packages must contain the same payload, without hidden files or links.
         if ($item.Attributes -band ([IO.FileAttributes]::ReparsePoint -bor [IO.FileAttributes]::Hidden)) {
             throw "Hidden file or link in release: $relative"
         }

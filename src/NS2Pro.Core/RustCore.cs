@@ -8,14 +8,15 @@ namespace NS2Pro.Core;
 internal static unsafe class RustCore
 {
     private const string Library = "ns2pro_core.dll";
-    internal const uint AbiVersion = 2;
+    internal const uint AbiVersion = 3;
 
     static RustCore()
     {
         uint* sizes = stackalloc uint[] {
             (uint)sizeof(Bytes), (uint)sizeof(Stick), (uint)sizeof(StickCalibration), (uint)sizeof(Config),
             (uint)sizeof(XboxReport), (uint)sizeof(Input), (uint)sizeof(MotionVector), (uint)sizeof(Reading),
-            (uint)sizeof(Tracker), (uint)sizeof(Sequence), (uint)sizeof(HapticMotor), (uint)sizeof(HapticFrame), (uint)sizeof(JoySet)
+            (uint)sizeof(Tracker), (uint)sizeof(Sequence), (uint)sizeof(HapticMotor), (uint)sizeof(HapticFrame), (uint)sizeof(JoySet),
+            (uint)sizeof(PcmStream)
         };
         if (ns2p_abi_version() != AbiVersion || ns2p_check_layout(sizes) == 0)
             throw new BadImageFormatException("共享核心与连接器版本不匹配，请完整解压或重新安装。");
@@ -23,6 +24,14 @@ internal static unsafe class RustCore
 
     // Reading this property runs the ABI and structure-size checks once at startup.
     internal static uint Version => AbiVersion;
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct PcmStream
+    {
+        public fixed sbyte History[64 * 2];
+        public uint Pending, Stride;
+        public fixed uint Band[2];
+    }
 
     internal enum Command : uint { Read, Feature, Select, Start, RestoreJoy }
     internal enum OutputKind : uint { Nintendo, DualSense }
@@ -162,7 +171,7 @@ internal static unsafe class RustCore
     [DllImport(Library, ExactSpelling = true, CallingConvention = CallingConvention.Cdecl)]
     internal static extern int ns2p_feedback(Bytes data, out HapticFrame value);
     [DllImport(Library, ExactSpelling = true, CallingConvention = CallingConvention.Cdecl)]
-    internal static extern uint ns2p_pcm(Bytes previous, Bytes current, out HapticFrame value);
+    internal static extern uint ns2p_pcm_stream(ref PcmStream state, Bytes block, uint legacy, out HapticFrame value);
     [DllImport(Library, ExactSpelling = true, CallingConvention = CallingConvention.Cdecl)]
     internal static extern long ns2p_duration(HapticTest pattern);
     [DllImport(Library, ExactSpelling = true, CallingConvention = CallingConvention.Cdecl)]
