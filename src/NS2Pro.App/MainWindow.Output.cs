@@ -153,7 +153,7 @@ public sealed partial class MainWindow
         var advanced = new StackPanel { Spacing = 12 };
         psUsage = EnhancedUsageNotice(compact: false);
         advanced.Children.Add(psUsage);
-        advanced.Children.Add(Text($"自动管理：VIIPER {EnhancementComponents.BackendVersion} + USBIP {EnhancementComponents.DriverVersion}。已有其他版本时不会自动降级共享驱动。", 12, false, AppPalette.Muted));
+        advanced.Children.Add(Text($"自动管理使用 VIIPER {EnhancementComponents.BackendVersion} 和 USBIP {EnhancementComponents.DriverVersion}。Nintendo 体感增强版随应用提供，不会自动降级共享驱动。", 12, false, AppPalette.Muted));
         automaticBackend = new ToggleSwitch { Header = "自动管理 VIIPER（推荐）", IsOn = settings.ManageHapticBackend,
             OnContent = "由本应用启动和管理", OffContent = "手动连接其他软件的后端" };
         backendPort = new NumberBox { Header = "已有后端的本机端口", Minimum = 1024, Maximum = 65535,
@@ -354,7 +354,7 @@ public sealed partial class MainWindow
             view.OutputHint + (active ? "\n结束当前连接后可切换手柄类型。" : "");
         modeHint.Foreground = Brush(view.Fallback ? "925617" : AppPalette.Muted);
         psUsage!.Visibility = nintendo ? Visibility.Collapsed : Visibility.Visible;
-        backendRequirements!.Text = (nintendo ? "当前 VIIPER 仅在 0x05 报告中提供六轴。使用 0x09 的应用无法读取体感。外部后端需支持 ns2pro 和 WinUSB，输入 24 字节，反馈 34 字节。" :
+        backendRequirements!.Text = (nintendo ? "自动管理支持 0x05 和 0x09 六轴报告。若使用外部后端，需支持 ns2pro、WinUSB 与 0x09 体感，否则 Steam 可能只识别按键。" :
             "外部后端需支持 DualSense VPCM V5。") + "连接器只访问本机端口。";
         enhancementPanel.Visibility = view.UsesBackend ? Visibility.Visible : Visibility.Collapsed;
         backendManagementHint!.Visibility = settings.ManageHapticBackend ? Visibility.Collapsed : Visibility.Visible;

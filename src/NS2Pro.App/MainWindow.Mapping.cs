@@ -31,12 +31,14 @@ public sealed partial class MainWindow
             Text("按键与手柄标识一致", 16, true),
             Text("保留 HOME 和 C 键。可用功能取决于游戏或模拟器对二代 Pro 的支持。", 13, false, AppPalette.Muted)
         } }, ButtonDiamond(GameOutputMode.Switch2Pro, ButtonLayout.Labels)), 18);
+        var touchpad = TouchpadMapping();
         var controls = live;
         controls.renderLayout = mode => {
             bool ps = mode == GameOutputMode.DualSenseExperimental;
             bool native = mode == GameOutputMode.Switch2Pro;
             heading.Text = mode.Name() + (native ? " · 原生布局" : " · 按键布局");
             presets.Visibility = native ? Visibility.Collapsed : Visibility.Visible;
+            touchpad.Visibility = ps ? Visibility.Visible : Visibility.Collapsed;
             nativeLayout.Visibility = native ? Visibility.Visible : Visibility.Collapsed;
             otherButtons.Visibility = native ? Visibility.Collapsed : Visibility.Visible;
             detail.Children.Clear();
@@ -56,10 +58,11 @@ public sealed partial class MainWindow
                 MappingTile("摇杆按下", Keycaps(false, true, "L↓", "R↓"), Keycaps(true, true, ps ? "L3" : "LS", ps ? "R3" : "RS")), 1, 1));
             detail.Children.Add(Columns(MappingTile("十字键", DirectionPad(false), DirectionPad(true)),
                 MappingTile("双摇杆", Keycaps(false, true, "L", "R"), Keycaps(true, true, "L", "R")), 1, 1));
-            detail.Children.Add(Text("HOME 和 C 键仅用于检测。", 12, false, AppPalette.Muted));
+            detail.Children.Add(Text(ps ? "HOME 键仅用于检测。C 键操作见上方的 PS 触摸板设置。" : "HOME 和 C 键仅用于检测。", 12, false, AppPalette.Muted));
         };
         page.Children.Add(presets);
         page.Children.Add(nativeLayout);
+        page.Children.Add(touchpad);
         live.pairHint = Card(Text("Joy-Con 2 左右合并为一只手柄。左侧控制方向键和左摇杆，右侧控制 ABXY 和右摇杆。两侧的 SL、SR 分别对应 L、R。", 14), 18);
         page.Children.Add(live.pairHint);
         rearEditor = new(this);
@@ -71,6 +74,43 @@ public sealed partial class MainWindow
         slider.ValueChanged += (_, args) => { settings.Deadzone = args.NewValue / 100; value.Text = $"{settings.Deadzone:P0}"; ScheduleSave(); };
         deadzone.Children.Add(value); deadzone.Children.Add(slider); deadzone.Children.Add(live.deadzonePreview); page.Children.Add(Card(deadzone, 24));
         page.Children.Add(otherButtons);
+    }
+
+    private static string TouchpadLabel(TouchpadAction action) => action switch {
+        TouchpadAction.Click => "按下触摸板",
+        TouchpadAction.SwipeUp => "向上滑动",
+        TouchpadAction.SwipeDown => "向下滑动",
+        TouchpadAction.SwipeLeft => "向左滑动",
+        TouchpadAction.SwipeRight => "向右滑动",
+        _ => "不映射"
+    };
+
+    private Border TouchpadMapping()
+    {
+        var choice = new ComboBox { Name = "TouchpadC", Width = 158, VerticalAlignment = VerticalAlignment.Center };
+        AutomationProperties.SetName(choice, "C 键对应的 PS 触摸板操作");
+        var hint = Text("", 13, false, AppPalette.Muted);
+        void Describe(TouchpadAction action) => hint.Text = action switch {
+            TouchpadAction.Click => "按 C 就像按下 PS 手柄中间的触摸板，长按也有效。部分游戏用它打开地图或菜单。",
+            TouchpadAction.None => "C 键仅用于检测，游戏不会收到触摸板操作。",
+            _ => $"每按一次 C，模拟手指在触摸板上{TouchpadLabel(action)}一次。长按不重复，游戏需支持该手势。"
+        };
+        foreach (var action in new[] { TouchpadAction.Click, TouchpadAction.SwipeUp, TouchpadAction.SwipeDown,
+            TouchpadAction.SwipeLeft, TouchpadAction.SwipeRight, TouchpadAction.None }) {
+            var item = new ComboBoxItem { Tag = action, Content = TouchpadLabel(action) };
+            choice.Items.Add(item);
+            if (settings.TouchpadC == action) choice.SelectedItem = item;
+        }
+        Describe(settings.TouchpadC);
+        choice.SelectionChanged += (_, _) => {
+            if (choice.SelectedItem is not ComboBoxItem { Tag: TouchpadAction action }) return;
+            settings.TouchpadC = action;
+            Describe(action);
+            ScheduleSave();
+        };
+        return Card(ConnectionRow(new StackPanel { Spacing = 5, Children = {
+            Text("PS 触摸板 · C 键", 16, true), hint
+        } }, choice), 18);
     }
 
     private Border LayoutCard(ButtonLayout layout)

@@ -26,7 +26,7 @@ internal static class DiagnosticService
             .AppendLine($"音频保护：{(state.PlayStation ? state.AudioWarning ?? "无警告" : "不适用")}")
             .AppendLine($"布局：{state.Mode.LayoutName(settings.LayoutFor(state.Mode))} · 死区：{settings.Deadzone:P0} · 震动：{settings.RumbleEnabled}/{settings.RumbleStrength:P0}")
             .AppendLine($"VIIPER 自动管理：{settings.ManageHapticBackend} · 端口：{EnhancementService.Port(settings)}")
-            .AppendLine($"组件目标版本：VIIPER {EnhancementComponents.BackendVersion} · USBIP {EnhancementComponents.DriverVersion}")
+            .AppendLine($"组件目标版本：VIIPER {(state.Nintendo && settings.ManageHapticBackend ? EnhancementComponents.MotionBackendVersion : EnhancementComponents.BackendVersion)} · USBIP {EnhancementComponents.DriverVersion}")
             .AppendLine($"输出组件状态：{enhancement.Status.Phase} · {enhancement.Status.Message}\n{enhancement.Status.Detail}")
             .AppendLine($"六轴体感：{settings.MotionEnabled(state.Mode)} · {controller.Motion?.Message ?? "未收到体感数据"} · {controller.Motion?.Hertz ?? 0:F1} Hz")
             .AppendLine(stream is null ? "输入会话：尚未建立" :

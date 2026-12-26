@@ -10,6 +10,7 @@ public enum UpdateCheckState { Current, Available, Unavailable }
 public sealed record UpdateCheckResult(UpdateCheckState State, string? LatestVersion = null, string? Detail = null)
 {
     internal string? Tag { get; init; }
+    internal string? Notes { get; init; }
     internal string? Digest { get; init; }
     internal long? Bytes { get; init; }
     internal bool InvalidAsset { get; init; }
@@ -116,8 +117,14 @@ public sealed partial class UpdateService(HttpClient? client = null)
                 !root.TryGetProperty("tag_name", out var tag) || tag.ValueKind != JsonValueKind.String)
                 return new(UpdateCheckState.Unavailable);
             var result = Compare(tag.GetString()!, current);
-            return result.State == UpdateCheckState.Available && root.TryGetProperty("assets", out var assets)
-                ? WithAsset(result, assets) : result;
+            if (result.State != UpdateCheckState.Available) return result;
+            if (root.TryGetProperty("assets", out var assets)) result = WithAsset(result, assets);
+            if (root.TryGetProperty("body", out var body) && body.ValueKind == JsonValueKind.String) {
+                // A malformed optional field must not suppress a verified release.
+                try { result = result with { Notes = UpdateNotes.PlainText(body.GetString()!) }; }
+                catch (InvalidOperationException) { }
+            }
+            return result;
         } catch (InvalidOperationException) {
             // JsonDocument can parse a lone surrogate escape that GetString cannot decode.
             return new(UpdateCheckState.Unavailable);

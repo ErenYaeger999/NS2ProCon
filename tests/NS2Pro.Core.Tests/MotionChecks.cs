@@ -72,7 +72,8 @@ internal static class MotionChecks
         Check(BinaryPrimitives.ReadInt16LittleEndian(wire.AsSpan(27)) == 2048 &&
             BinaryPrimitives.ReadInt16LittleEndian(wire.AsSpan(29)) == 8192 && BinaryPrimitives.ReadInt16LittleEndian(wire.AsSpan(31)) == -4096,
             "V5 acceleration uses 8192 counts/g and preserves all axes");
-        Check(wire.Length == 33 && BinaryPrimitives.ReadUInt32LittleEndian(wire.AsSpan(4)) == 0x820 && wire[10] == 255 && wire.AsSpan(11, 10).ToArray().All(x => x == 0),
+        Check(wire.Length == 33 && BinaryPrimitives.ReadUInt32LittleEndian(wire.AsSpan(4)) == 0x820 && wire[10] == 255 &&
+            wire.AsSpan(11, 10).SequenceEqual(new byte[] { 0, 0, 0, 0, 0x80, 0, 0, 0, 0, 0x80 }),
             "six-axis input does not change buttons, triggers, touch fields or negotiated wire size");
         var neutral = DualSenseWire.Input(default);
         Check(neutral.AsSpan(21, 6).ToArray().All(x => x == 0) && BinaryPrimitives.ReadInt16LittleEndian(neutral.AsSpan(29)) == 8192,

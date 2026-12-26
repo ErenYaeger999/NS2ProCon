@@ -17,7 +17,11 @@
     <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
+    <Content Include="..\..\.tools\MotionBackend\viiper.exe;..\..\.tools\MotionBackend\source.zip;..\..\.tools\MotionBackend\README.md;..\..\.tools\MotionBackend\LICENSE.txt"
+             Condition="Exists('..\..\.tools\MotionBackend\viiper.exe')" Link="MotionBackend\%(Filename)%(Extension)"
+             CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <EmbeddedResource Include="..\..\installer\prerequisites.json" LogicalName="NS2Pro.App.Prerequisites.json" />
+    <EmbeddedResource Include="..\..\CHANGELOG.md" LogicalName="NS2Pro.App.Changelog.md" />
     <!-- Component-only self-contained deployment avoids unused AI/ML/Search/Widgets payloads. -->
     <PackageReference Include="Microsoft.WindowsAppSDK.WinUI" Version="2.3.9" />
     <PackageReference Include="Microsoft.WindowsAppSDK.InteractiveExperiences" Version="2.1.9" />

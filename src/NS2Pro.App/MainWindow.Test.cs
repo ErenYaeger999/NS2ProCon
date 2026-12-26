@@ -194,7 +194,7 @@ public sealed partial class MainWindow
         private readonly SolidColorBrush selected = Brush(AppPalette.Soft), normal = Brush("F4F5F6");
         private readonly SolidColorBrush red = Brush(AppPalette.AccentText), ink = Brush(AppPalette.Text);
         private GameOutputMode mode;
-        private (int Physical, ushort Buttons, byte Left, byte Right, int Recent, bool Available, GameOutputMode Mode, uint Native, bool LocalShot)? last;
+        private (int Physical, ushort Buttons, byte Left, byte Right, int Recent, bool Available, GameOutputMode Mode, uint Native, bool LocalShot, TouchpadAction Touchpad)? last;
 
         public bool Compact
         {
@@ -278,14 +278,15 @@ public sealed partial class MainWindow
             bool down = Id(input) != 0;
             var shown = down ? input : recent;
             var report = shown?.Xbox ?? default;
-            var key = (Id(input), report.Buttons, report.LeftTrigger, report.RightTrigger, Id(recent), input != null, mode, shown?.NintendoButtons ?? 0u, localShot);
+            var touchpad = mode == GameOutputMode.DualSenseExperimental ? shown?.Touchpad ?? TouchpadAction.None : TouchpadAction.None;
+            var key = (Id(input), report.Buttons, report.LeftTrigger, report.RightTrigger, Id(recent), input != null, mode, shown?.NintendoButtons ?? 0u, localShot, touchpad);
             if (last == key) return;
             last = key;
             physicalKey.Background = down ? selected : normal;
             physical.Foreground = down ? red : ink;
             physical.Text = shown is null ? "—" : PhysicalLabels(shown);
             output.Text = shown is null ? "—" : mode == GameOutputMode.Switch2Pro ?
-                NintendoLabels(shown) : XboxLabels(report, mode == GameOutputMode.DualSenseExperimental);
+                NintendoLabels(shown) : XboxLabels(report, mode == GameOutputMode.DualSenseExperimental, touchpad);
             bool noOutput = shown is not null && output.Text == "未映射";
             bool shot = ControllerProtocol.IsPressed("截图", shown);
             bool hasRear = ControllerProtocol.IsPressed("GL", shown) || ControllerProtocol.IsPressed("GR", shown);
@@ -311,7 +312,7 @@ public sealed partial class MainWindow
             RightButtons = (byte)buttons, LeftButtons = (byte)(buttons >> 8), ExtraButtons = (byte)(buttons >> 16)
         });
     }
-    private static string XboxLabels(XboxReport input, bool dualSense = false)
+    private static string XboxLabels(XboxReport input, bool dualSense = false, TouchpadAction touchpad = TouchpadAction.None)
     {
         var pressed = new List<string>();
         foreach (var (mask, label) in new (ushort, string)[] { (0x1000,"A"),(0x2000,"B"),(0x4000,"X"),(0x8000,"Y"),(0x100,"LB"),(0x200,"RB"),(0x10,"Start"),(0x20,"Back"),(0x40,"LS"),(0x80,"RS"),(1,"↑"),(2,"↓"),(4,"←"),(8,"→") })
@@ -321,6 +322,8 @@ public sealed partial class MainWindow
             "A" => "×", "B" => "○", "X" => "□", "Y" => "△", "LB" => "L1", "RB" => "R1",
             "LT" => "L2", "RT" => "R2", "LS" => "L3", "RS" => "R3", "Start" => "Options", "Back" => "Create", _ => pressed[i]
         };
+        if (dualSense && touchpad != TouchpadAction.None)
+            pressed.Add((touchpad == TouchpadAction.Click ? "" : "触摸板") + TouchpadLabel(touchpad));
         return pressed.Count == 0 ? "未映射" : string.Join(" + ", pressed);
     }
 }

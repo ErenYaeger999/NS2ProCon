@@ -45,12 +45,40 @@ public sealed class AppSettings
     public static string FilePath => Path.Combine(DataDirectory, "settings.json");
     public ButtonLayout Layout { get { lock (stateGate) return field; } set { lock (stateGate) field = value; } } = ButtonLayout.Labels;
     public double Deadzone { get { lock (stateGate) return field; } set { lock (stateGate) field = value; } } = .06;
-    public RearButtonMapping RearButtons { get { lock (stateGate) return field; } set { lock (stateGate) field = value.Normalized(); } }
+    public RearButtonMapping RearButtons {
+        get { lock (stateGate) return field; }
+        set {
+            lock (stateGate) {
+                field = value.Normalized();
+                if (field.GL != RearButtonTarget.None) MacroGL = null;
+                if (field.GR != RearButtonTarget.None) MacroGR = null;
+            }
+        }
+    }
+    [System.Text.Json.Serialization.JsonInclude]
+    public RearMacro? MacroGL { get { lock (stateGate) return field; } private set { lock (stateGate) field = value; } }
+    [System.Text.Json.Serialization.JsonInclude]
+    public RearMacro? MacroGR { get { lock (stateGate) return field; } private set { lock (stateGate) field = value; } }
+    public void SetRearMacro(bool left, RearMacro? macro)
+    {
+        var validated = macro?.ValidatedCopy();
+        if (macro is not null && validated is null) throw new ArgumentException("宏的按键或时间超出范围。", nameof(macro));
+        lock (stateGate) {
+            if (validated is not null) RearButtons = left ? RearButtons with { GL = RearButtonTarget.None } :
+                RearButtons with { GR = RearButtonTarget.None };
+            if (left) MacroGL = validated;
+            else MacroGR = validated;
+        }
+    }
     public string Theme { get { lock (stateGate) return field; } set { lock (stateGate) field = value; } } = "Light";
     public bool CloseToTray { get { lock (stateGate) return field; } set { lock (stateGate) field = value; } }
     public bool AutoStartConnection { get { lock (stateGate) return field; } set { lock (stateGate) field = value; } }
     public bool HighReportRate { get { lock (stateGate) return field; } set { lock (stateGate) field = value; } }
     public ScreenshotOptions Screenshots { get { lock (stateGate) return field; } set { lock (stateGate) field = value ?? new(); } } = new();
+    public TouchpadAction TouchpadC {
+        get { lock (stateGate) return field; }
+        set { lock (stateGate) field = Enum.IsDefined(value) ? value : TouchpadAction.Click; }
+    } = TouchpadAction.Click;
     public bool RumbleEnabled { get { lock (stateGate) return field; } set { lock (stateGate) field = value; } } = true;
     public double RumbleStrength { get { lock (stateGate) return field; } set { lock (stateGate) field = value; } } = .65;
     public int ViiperPort { get { lock (stateGate) return field; } set { lock (stateGate) field = value; } } = 3242;
@@ -90,6 +118,10 @@ public sealed class AppSettings
 
     public void Normalize()
     {
+        lock (stateGate) {
+            MacroGL = RearButtons.GL == RearButtonTarget.None ? MacroGL?.ValidatedCopy() : null;
+            MacroGR = RearButtons.GR == RearButtonTarget.None ? MacroGR?.ValidatedCopy() : null;
+        }
         HasSeenConnectionGuide |= HasCompletedFirstConnection;
         ConnectionNoticeDismissCount = Math.Clamp(ConnectionNoticeDismissCount, 0, 3);
         if (!Enum.IsDefined(Layout)) Layout = ButtonLayout.Labels;
@@ -188,6 +220,11 @@ public sealed class AppSettings
     internal (ButtonLayout Layout, double Deadzone, RearButtonMapping Rear) GetInputSettings(GameOutputMode? mode = null)
     {
         lock (stateGate) return (LayoutFor(mode ?? RequestedOutput), Deadzone, RearButtons);
+    }
+
+    internal (ButtonLayout Layout, double Deadzone, RearButtonMapping Rear, RearMacro? GL, RearMacro? GR) GetProSettings(GameOutputMode mode)
+    {
+        lock (stateGate) return (LayoutFor(mode), Deadzone, RearButtons, MacroGL, MacroGR);
     }
 
     internal void RememberConnection(string mac, long revision)

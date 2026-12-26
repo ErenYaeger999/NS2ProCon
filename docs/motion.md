@@ -2,7 +2,7 @@
 
 PlayStation DualSense 和 Nintendo Switch 2 Pro 各有独立开关，共用同一只实物手柄的校准数据。Xbox 360 输出没有六轴通道。
 
-Nintendo 模式会按二代 Pro 的传感器顺序传递加速度和校准后的角速度。游戏或模拟器需要识别二代 Pro 并启用 IMU。[当前 VIIPER 的实现](https://github.com/hbashton/VIIPER/blob/v0.1.9-rc4.6.6/device/ns2pro/inputstate.go#L118-L176) 只在 `0x05` 中填入六轴，使用 `0x09` 的应用可能只有按键和摇杆。测试页有读数只说明连接器收到了实物手柄的体感数据。
+Nintendo 模式下建议开启「自动管理 VIIPER」。随应用提供的[体感后端](../third_party/viiper-ns2pro)支持 `0x05` 的原始六轴和 `0x09` 的姿态与加速度。游戏或 Steam 负责开启 IMU 并选择报告。外部软件若使用[未增强的 VIIPER](https://github.com/hbashton/VIIPER/blob/v0.1.9-rc4.6.6/device/ns2pro/inputstate.go#L118-L176)，读取 `0x09` 时可能只有按键和摇杆。
 
 ## 使用
 
@@ -41,4 +41,4 @@ Nintendo 模式会按二代 Pro 的传感器顺序传递加速度和校准后的
 
 自动检查覆盖报告边界、轴方向、单位转换、规范 V5 字段、序号循环、重复／过期数据、静置与移动校准、保存恢复，以及实际 TCP 写入器与现有触觉反馈共存。测试页通过真实 WinUI 构建与交互检查。此前已在真实手柄上确认三轴读数、静置校准、按键、摇杆和震动正常。额外只读检查确认虚拟 DualSense 的六轴字段持续变化、时间戳递增、特征报告的单位为 16 counts/(°/s) 与 8192 counts/g。各游戏的体感瞄准效果仍需分别验证。
 
-协议事实参考 [Nintendo 控制器研究](https://github.com/ndeadly/switch2_controller_research)、[SDL](https://github.com/libsdl-org/SDL/blob/main/src/joystick/hidapi/SDL_hidapi_switch2.c)、[Switch2ProWirelessViiper](https://github.com/ZX8592/Switch2ProWirelessViiper)、[Switch2Connect](https://github.com/TommyWabg/Switch2Connect) 以及 [VIIPER V5](https://github.com/hbashton/VIIPER/blob/v0.1.9-rc4.6.6/docs/devices/dualsense.md)。本项目独立实现解析、校准和发送，未引入这些项目的库或 GPL 源代码。
+协议事实参考 [Nintendo 控制器研究](https://github.com/ndeadly/switch2_controller_research)、[SDL](https://github.com/libsdl-org/SDL/blob/main/src/joystick/hidapi/SDL_hidapi_switch2.c)、[Switch2ProWirelessViiper](https://github.com/ZX8592/Switch2ProWirelessViiper)、[Switch2Connect](https://github.com/TommyWabg/Switch2Connect) 以及 [VIIPER V5](https://github.com/hbashton/VIIPER/blob/v0.1.9-rc4.6.6/docs/devices/dualsense.md)。连接器独立实现解析、校准和发送。随应用提供的 VIIPER 增强版是独立的 GPL 程序，附对应源码。

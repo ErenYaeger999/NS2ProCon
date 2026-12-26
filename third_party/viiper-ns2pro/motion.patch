@@ -1,0 +1,138 @@
+diff --git a/device/ns2pro/descriptor.go b/device/ns2pro/descriptor.go
+index a8ab58c..57848d8 100644
+--- a/device/ns2pro/descriptor.go
++++ b/device/ns2pro/descriptor.go
+@@ -60,7 +60,9 @@ func MakeDescriptor() usb.Descriptor {
+ 					ReportDescriptor: reportDescriptor,
+ 				},
+ 				Endpoints: []usb.EndpointDescriptor{
+-					{BEndpointAddress: EndpointHIDIn, BMAttributes: 0x03, WMaxPacketSize: 64, BInterval: 1},
++					// The USB/IP scheduler uses this full-speed interval as its service
++					// clock. A 4 ms report spans three or four 800 Hz IMU samples.
++					{BEndpointAddress: EndpointHIDIn, BMAttributes: 0x03, WMaxPacketSize: 64, BInterval: proReportIntervalMS},
+ 					{BEndpointAddress: EndpointHIDOut, BMAttributes: 0x03, WMaxPacketSize: 64, BInterval: 4},
+ 				},
+ 			},
+diff --git a/device/ns2pro/input_presentation.go b/device/ns2pro/input_presentation.go
+index 9249885..15b97d5 100644
+--- a/device/ns2pro/input_presentation.go
++++ b/device/ns2pro/input_presentation.go
+@@ -22,6 +22,8 @@ type ns2InputReportSequencer struct {
+ 	reportCounter8  uint8
+ 	motionStart     time.Time
+ 	lastMotionTS    uint32
++	committedMotion proMotion
++	pendingMotion   proMotion
+ }
+ 
+ func newNS2InputReportSequencer(meta MetaState,
+@@ -73,8 +75,13 @@ func (s *ns2InputReportSequencer) buildInterruptInto(state *InputState,
+ 			motionTimestamp, features, meta)
+ 	case ReportIDPro:
+ 		s.reportCounter8++
++		if features&FeatureIMU != 0 {
++			// A retry reuses the journal's immutable bytes. Only integrate from
++			// the last report which reached the host, never a discarded claim.
++			s.pendingMotion = s.committedMotion.next(*state, time.Now())
++		}
+ 		return state.buildProReportInto(destination, s.reportCounter8,
+-			features, meta)
++			features, meta, s.pendingMotion)
+ 	default:
+ 		return 0
+ 	}
+@@ -101,12 +108,23 @@ func (s *ns2InputReportSequencer) buildControlInto(state *InputState,
+ 			s.lastMotionTS, s.featureFlags, s.meta)
+ 	case ReportIDPro:
+ 		return state.buildProReportInto(destination, s.reportCounter8,
+-			s.featureFlags, s.meta)
++			s.featureFlags, s.meta, s.committedMotion)
+ 	default:
+ 		return 0
+ 	}
+ }
+ 
++func (s *ns2InputReportSequencer) commitMotion() {
++	s.mu.Lock()
++	s.committedMotion = s.pendingMotion
++	s.mu.Unlock()
++}
++
++func (s *ns2InputReportSequencer) clearMotionLocked() {
++	s.committedMotion = proMotion{}
++	s.pendingMotion = proMotion{}
++}
++
+ func (s *ns2InputReportSequencer) setMeta(meta MetaState) {
+ 	s.mu.Lock()
+ 	s.meta = meta
+@@ -118,6 +136,9 @@ func (s *ns2InputReportSequencer) setActiveReportID(reportID uint8) bool {
+ 		return false
+ 	}
+ 	s.mu.Lock()
++	if s.activeReportID != reportID {
++		s.clearMotionLocked()
++	}
+ 	s.activeReportID = reportID
+ 	s.mu.Unlock()
+ 	return true
+@@ -126,6 +147,7 @@ func (s *ns2InputReportSequencer) setActiveReportID(reportID uint8) bool {
+ func (s *ns2InputReportSequencer) resetFeatures() {
+ 	s.mu.Lock()
+ 	s.featureFlags = 0
++	s.clearMotionLocked()
+ 	s.mu.Unlock()
+ }
+ 
+@@ -138,6 +160,9 @@ func (s *ns2InputReportSequencer) enableFeatures(features uint8) {
+ func (s *ns2InputReportSequencer) disableFeatures(features uint8) {
+ 	s.mu.Lock()
+ 	s.featureFlags &^= features
++	if features&FeatureIMU != 0 {
++		s.clearMotionLocked()
++	}
+ 	s.mu.Unlock()
+ }
+ 
+@@ -201,6 +226,9 @@ func (d *NS2Pro) commitInputReportSnapshotLocked(report []byte,
+ 		return
+ 	}
+ 	copy(d.inputReportSnapshot[:], report[:InputReportSize])
++	if report[0] == ReportIDPro && report[15] == proMotionSize {
++		d.inputReports.commitMotion()
++	}
+ 	d.inputReportSnapshotState = state
+ 	d.advanceInputReportSnapshotVersionLocked()
+ }
+diff --git a/device/ns2pro/inputstate.go b/device/ns2pro/inputstate.go
+index 92ae1f6..1e94fae 100644
+--- a/device/ns2pro/inputstate.go
++++ b/device/ns2pro/inputstate.go
+@@ -144,12 +144,12 @@ func (s InputState) buildCommonReportInto(destination []byte, counter,
+ 
+ func (s InputState) buildProReport(counter uint8, features uint8, meta MetaState) []byte {
+ 	b := make([]byte, InputReportSize)
+-	s.buildProReportInto(b, counter, features, meta)
++	s.buildProReportInto(b, counter, features, meta, proMotion{})
+ 	return b
+ }
+ 
+ func (s InputState) buildProReportInto(destination []byte, counter uint8,
+-	features uint8, meta MetaState,
++	features uint8, meta MetaState, motion proMotion,
+ ) int {
+ 	if len(destination) < InputReportSize {
+ 		return 0
+@@ -170,9 +170,9 @@ func (s InputState) buildProReportInto(destination []byte, counter uint8,
+ 	} else {
+ 		b[12] = 0x30
+ 	}
+-	b[13] = 0x00
+-	b[14] = 0x00
+-	b[15] = 0x00
++	if features&FeatureIMU != 0 {
++		motion.write(b, s)
++	}
+ 	return InputReportSize
+ }
+ 

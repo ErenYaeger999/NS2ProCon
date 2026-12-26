@@ -2,7 +2,7 @@
 
 ## 构建与测试
 
-桌面端使用 C#、.NET 10 和 WinUI 3。输入、按键映射、体感和震动由 [NS2ProCore](../native/NS2ProCore/README.md) 实现。开发机需要 [global.json](../global.json) 指定的 .NET SDK 10.0.402，以及带 Cargo 的稳定版 x64 Windows Rust 工具链。支持 MSVC 和 GNU。构建脚本优先使用仓库本地的 `.tools/rust/bin`，找不到时使用 PATH。使用者只需完整保留发布目录中的 `ns2pro_core.dll`。
+桌面端使用 C#、.NET 10 和 WinUI 3。输入、按键映射、体感和震动由 [NS2ProCore](../native/NS2ProCore/README.md) 实现。开发机需要 [global.json](../global.json) 指定的 .NET SDK 10.0.402，以及带 Cargo 的稳定版 x64 Windows Rust 工具链。支持 MSVC 和 GNU。构建脚本优先使用仓库本地的 `.tools/rust/bin`，找不到时使用 PATH。构建 [Nintendo 体感后端](../third_party/viiper-ns2pro) 还需 Go 1.26.12 Windows x64（放在 `.tools/go/bin` 或 PATH）。构建脚本从固定 Git 提交导出源码、应用补丁、验证模块与程序 SHA-256。运行时保留发布目录中的 `ns2pro_core.dll` 和 `MotionBackend` 目录。
 
 ```powershell
 ./scripts/build.ps1           # 运行核心检查并编译
@@ -21,6 +21,8 @@
 
 客户端匿名查询 [GitHub Releases](https://docs.github.com/en/rest/releases/releases#get-the-latest-release)。仅接受较新的正式版数字标签和本仓库对应的 x64 安装包。API 限流时回退到官方最新发布入口。下载使用固定版本路径，优先核对 GitHub 附件的 SHA-256，缺少摘要时使用同版本的校验文件。两者均依赖 GitHub 发布渠道，项目尚未签名。
 
+发布前在 [CHANGELOG.md](../CHANGELOG.md) 顶部添加版本和日期，沿用 `## 1.4.0 — 2026-12-26` 格式。构建时将历史记录内嵌到应用。新版本优先展示发布说明的纯文本，缺少正文时按需读取对应标签的日志。日志内容不参与安装包选择或校验。
+
 [安装器](../installer/NS2Pro.iss) 与 [客户端](../src/NS2Pro.App/Services/UpdateInstall.cs) 通过一次性事件确认启动，用进程句柄等待连接器退出。安装版按注册目录识别用户范围，便携版使用单独的更新路径。安装参数见 [Inno Setup 文档](https://jrsoftware.org/ishelp/topic_setupcmdline.htm)。运行隔离测试前，需要已解包的 Inno Setup 6.7.3 或通过 `-Compiler` 指定 ISCC.exe。
 
 ## 共享核心的维护
@@ -38,7 +40,7 @@
 
 ## 许可证与致谢
 
-本项目为独立工具，与任天堂、微软、索尼无隶属关系。原创代码采用 [MIT 许可证](../LICENSE)。第三方组件、标志和素材的权利归各自权利人所有，随包许可见 `Licenses` 目录。
+本项目为独立工具，与任天堂、微软、索尼无隶属关系。连接器采用 [MIT 许可证](../LICENSE)。VIIPER 的修改和 Go 代码采用 [GPL-3.0-or-later](../third_party/viiper-ns2pro/LICENSE.txt)。第三方组件、标志和素材的权利归各自权利人所有，随包许可见 `Licenses` 目录。
 
 | 作者 / 项目 | 本项目中的用途 |
 | --- | --- |

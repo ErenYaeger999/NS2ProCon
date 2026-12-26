@@ -21,8 +21,9 @@ public sealed partial class MainWindow
         private readonly TextBlock hint = Text("", 12, false, AppPalette.Muted);
         private RearButtonCapture? capture;
         private RearControl? recording;
+        private MacroEditor? editor;
         private bool updating;
-        private (RearButtonMapping, ButtonLayout, GameOutputMode, bool, RearControl?)? displayed;
+        private (RearButtonMapping, RearMacro?, RearMacro?, ButtonLayout, GameOutputMode, bool, RearControl?)? displayed;
         public Border View { get; }
 
         public RearButtonEditor(MainWindow owner)
@@ -36,7 +37,11 @@ public sealed partial class MainWindow
             View = Card(content, 20);
             AutomationProperties.SetLiveSetting(hint, Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
             AutomationProperties.SetName(reset, "清空 GL 和 GR 的绑定");
-            reset.Click += (_, _) => Set(default);
+            reset.Click += (_, _) => {
+                owner.settings.SetRearMacro(true, null);
+                owner.settings.SetRearMacro(false, null);
+                Set(default);
+            };
             View.KeyDown += (_, args) => {
                 if (args.Key == VirtualKey.Escape && capture is not null) { Cancel(); args.Handled = true; }
             };
@@ -46,42 +51,60 @@ public sealed partial class MainWindow
                         Bind(row, target);
                 };
                 row.Record.Click += async (_, _) => await RecordAsync(row);
+                row.Macro.Click += async (_, _) => await EditMacroAsync(row);
             }
             Refresh();
         }
 
         private void Bind(RearControl row, RearButtonTarget target)
         {
+            owner.settings.SetRearMacro(row == left, null);
             var mapping = owner.settings.RearButtons;
             Set(row == left ? mapping with { GL = target } : mapping with { GR = target });
         }
 
         private void Set(RearButtonMapping mapping)
         {
-            if (owner.settings.RearButtons == mapping) return;
             owner.settings.RearButtons = mapping;
             owner.SaveSettings();
             Refresh();
+        }
+
+        private async Task EditMacroAsync(RearControl row)
+        {
+            if (capture is not null || editor is not null) return;
+            bool isLeft = row == left;
+            var original = isLeft ? owner.settings.MacroGL : owner.settings.MacroGR;
+            using var draft = new MacroEditor(owner, row.Name, original);
+            editor = draft;
+            try {
+                var result = await owner.ShowDialogAsync(draft.Dialog);
+                if (owner.exiting || result == ContentDialogResult.None) return;
+                owner.settings.SetRearMacro(isLeft, result == ContentDialogResult.Primary ? draft.Value : null);
+                owner.SaveSettings();
+                Refresh();
+            } finally { editor = null; }
         }
 
         public void Refresh()
         {
             var settings = owner.settings;
             var state = owner.controller.Presentation;
+            editor?.RefreshConnection();
             if (!state.Connected && capture is not null) { Cancel(); return; }
             var mapping = settings.RearButtons;
-            var key = (mapping, settings.LayoutFor(state.Mode), state.Mode, state.Connected, recording);
+            var key = (mapping, settings.MacroGL, settings.MacroGR, settings.LayoutFor(state.Mode), state.Mode, state.Connected, recording);
             if (displayed == key) return;
             updating = true;
             try {
-                left.Refresh(mapping.GL, settings.LayoutFor(state.Mode), state, recording);
-                right.Refresh(mapping.GR, settings.LayoutFor(state.Mode), state, recording);
-                reset.IsEnabled = capture is null && mapping != default;
+                left.Refresh(mapping.GL, settings.MacroGL, settings.LayoutFor(state.Mode), state, recording);
+                right.Refresh(mapping.GR, settings.MacroGR, settings.LayoutFor(state.Mode), state, recording);
+                reset.IsEnabled = capture is null && (mapping != default || settings.MacroGL is not null || settings.MacroGR is not null);
                 hint.Text = recording is not null ?
                     $"正在录入 {recording.Name}。先松开所有按键，再按下并松开一个游戏按键。录入期间暂停游戏输入，按 Esc 取消。" :
-                    state.Nintendo ? "未绑定时保留 GL、GR 原键。绑定后只输出所选按键，避免重复触发。" :
-                    state.Connected ? "按下 GL 或 GR 查看高亮。背键跟随 ABXY 布局，两个背键可以绑定同一个键。" :
-                    "可直接选择手柄按键，连接后也能按键录入。设置保存在这台电脑上。";
+                    settings.MacroGL is not null || settings.MacroGR is not null ? "选择单键或重新录入单键会替换该背键的宏。宏中的按键跟随当前布局。" :
+                    state.Nintendo ? "未绑定时保留 GL、GR 原键。绑定单键或宏后，只输出设置的按键。" :
+                    "可绑定单键，也可用宏组合多个按键、安排连招。连接手柄后支持直接录制。";
                 displayed = key;
             } finally { updating = false; }
         }
@@ -94,6 +117,7 @@ public sealed partial class MainWindow
 
         public void Cancel()
         {
+            editor?.CancelRecording();
             if (capture is null) return;
             var pending = capture;
             capture = null;
@@ -134,6 +158,7 @@ public sealed partial class MainWindow
         public Border Panel { get; }
         public ComboBox Choice { get; } = new() { HorizontalAlignment = HorizontalAlignment.Stretch };
         public Button Record { get; } = new();
+        public Button Macro { get; } = new() { Padding = new(10, 5, 10, 6) };
         private readonly TextBlock preview = Text("", 12, true, AppPalette.AccentText);
         private readonly Border paddle = new() { Background = Brush("41494E"), CornerRadius = new(5), Width = 47, Height = 24 };
         private bool pressed;
@@ -142,7 +167,9 @@ public sealed partial class MainWindow
         {
             Name = name;
             Choice.Name = "Rear" + name;
+            Choice.MinWidth = 0;
             Record.Name = "Record" + name;
+            Macro.Name = "Macro" + name;
             preview.Name = "Preview" + name;
             AutomationProperties.SetName(Choice, $"{label} {name} 绑定的实体按键");
             foreach (var target in Enum.GetValues<RearButtonTarget>())
@@ -159,7 +186,8 @@ public sealed partial class MainWindow
             var title = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 9, Children = { cap, heading } };
             Panel = new Border { Background = Brush("F7F7F7"), CornerRadius = new(11), Padding = new(15),
                 Child = new StackPanel { Spacing = 12, Children = {
-                    ConnectionRow(title, preview), ConnectionRow(Choice, Record)
+                    ConnectionRow(title, preview),
+                    ConnectionRow(Choice, new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { Record, Macro } })
                 } } };
         }
 
@@ -171,16 +199,21 @@ public sealed partial class MainWindow
             paddle.Background = Brush(down ? AppPalette.Accent : "41494E");
         }
 
-        public void Refresh(RearButtonTarget target, ButtonLayout layout, ConnectionPresentation state, RearControl? recording)
+        public void Refresh(RearButtonTarget target, RearMacro? macro, ButtonLayout layout, ConnectionPresentation state, RearControl? recording)
         {
             bool listening = recording == this;
             Record.IsEnabled = state.Connected && (recording is null || listening);
             Record.Content = listening ? "取消录入" : "按键录入";
             AutomationProperties.SetName(Record, listening ? $"取消录入 {Name}" : $"用手柄为 {Name} 录入按键");
-            Choice.IsEnabled = recording is null;
-            Choice.SelectedItem = Choice.Items.Cast<ComboBoxItem>().First(item => Equals(item.Tag, target));
-            preview.Foreground = Brush(target == RearButtonTarget.None && !listening ? AppPalette.Muted : AppPalette.AccentText);
+            Choice.IsEnabled = Macro.IsEnabled = recording is null;
+            Choice.SelectedItem = macro is null ? Choice.Items.Cast<ComboBoxItem>().First(item => Equals(item.Tag, target)) : null;
+            Choice.PlaceholderText = macro is null ? "" : "已绑定宏";
+            Macro.Content = macro is null ? "自定义宏" : "编辑宏";
+            AutomationProperties.SetName(Macro, $"{Name} {Macro.Content}");
+            ToolTipService.SetToolTip(Macro, macro is null ? "编排按键和时间，或用手柄录制" : MacroEditor.Summary(macro));
+            preview.Foreground = Brush(macro is null && target == RearButtonTarget.None && !listening ? AppPalette.Muted : AppPalette.AccentText);
             if (listening) preview.Text = "等待按键…";
+            else if (macro is not null) preview.Text = $"{macro.Steps.Length} 步 · {(macro.Repeat ? "按住循环" : "执行一次")}";
             else if (target == RearButtonTarget.None) preview.Text = state.Nintendo ? "原键 " + Name : "仅检测";
             else if (target is RearButtonTarget.Up or RearButtonTarget.Down or RearButtonTarget.Left or RearButtonTarget.Right)
                 preview.Text = "游戏方向 " + XboxLabels(ControllerProtocol.PreviewButton(target, layout));

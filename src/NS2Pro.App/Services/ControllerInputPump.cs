@@ -28,6 +28,8 @@ internal sealed class ControllerInputPump : IAsyncDisposable
     private Task? firstInput;
     private bool stopped;
     private RearButtonCapture? capture;
+    private MacroCapture? macroCapture;
+    private readonly RearMacroPlayer macros = new();
     private bool suppressUntilRelease;
     private bool localScreenshot;
     private long captureFrom;
@@ -62,18 +64,37 @@ internal sealed class ControllerInputPump : IAsyncDisposable
 
     public string Summary => $"R={seenRight:X2} L={seenLeft:X2} Extra={seenExtra:X2} · 摇杆最大行程 {leftTravel:P0}/{rightTravel:P0}";
 
-    internal RearButtonCapture? BeginRearButtonCapture()
+    private bool PrepareCapture()
+    {
+        if (joy is not null || capture is not null || macroCapture is not null || !Receiving) return false;
+        macros.Reset();
+        ResetOutput();
+        if (!physical.IsOpen) return false;
+        rumble?.SetInputAvailable(false);
+        recentPress = null;
+        suppressUntilRelease = true;
+        captureFrom = timestamp();
+        return true;
+    }
+
+    internal MacroCapture? BeginMacroCapture()
+    {
+        lock (gate) return PrepareCapture() ? macroCapture = new(CloseMacroCapture) : null;
+    }
+
+    private MacroStep[] CloseMacroCapture(MacroCapture pending, bool save)
     {
         lock (gate) {
-            if (joy is not null || capture is not null || !Receiving) return null;
-            ResetOutput();
-            if (!physical.IsOpen) return null;
-            rumble?.SetInputAvailable(false);
-            recentPress = null;
-            suppressUntilRelease = true;
+            if (macroCapture != pending) return [];
+            macroCapture = null;
             captureFrom = timestamp();
-            return capture = new(CancelCapture);
+            return pending.Complete(save && Receiving, captureFrom);
         }
+    }
+
+    internal RearButtonCapture? BeginRearButtonCapture()
+    {
+        lock (gate) return PrepareCapture() ? capture = new(CancelCapture) : null;
     }
 
     private void CancelCapture(RearButtonCapture pending)
@@ -98,11 +119,11 @@ internal sealed class ControllerInputPump : IAsyncDisposable
         lock (gate) {
             if (!physical.Accepts(InputReportSource.Native)) return;
             if (joy is not null) { ReceiveJoy(joy.PrimaryReport, packet, at); return; }
-            var input = settings.GetInputSettings(mode);
+            var input = settings.GetProSettings(mode);
             var decoded = ControllerProtocol.Decode(packet, calibration[0], calibration[1], input.Layout, input.Deadzone, input.Rear);
             if (!physical.Record(InputReportSource.Native, at)) return;
             powerInfo = packet[1];
-            Forward(decoded, at);
+            Forward(decoded, at, layout: input.Layout, gl: input.GL, gr: input.GR);
         }
     }
 
@@ -134,16 +155,26 @@ internal sealed class ControllerInputPump : IAsyncDisposable
             if (!physical.AcceptCommonReport(packet, at)) return false;
             if (physical.Source == InputReportSource.Common) {
                 if (joy is not null) return ReceiveJoy(5, packet, at);
-                var input = settings.GetInputSettings(mode);
+                var input = settings.GetProSettings(mode);
                 var decoded = ControllerProtocol.DecodeCommon(packet, calibration[0], calibration[1], input.Layout,
                     input.Deadzone, powerInfo.GetValueOrDefault(), input.Rear);
                 if (!physical.Record(InputReportSource.Common, at)) return false;
-                return Forward(decoded, at, packet);
+                return Forward(decoded, at, packet, layout: input.Layout, gl: input.GL, gr: input.GR);
             }
             if (!Receiving || motion?.Submit(packet, at) != true) return false;
             if (!suppressUntilRelease) output.UpdateMotion(motion.Output);
             return true;
         }
+    }
+
+    private ControllerInput RouteTouchpad(ControllerInput input, bool continuous)
+    {
+        if (mode != GameOutputMode.DualSenseExperimental || !continuous || current is null ||
+            !ControllerProtocol.IsPressed("C", input)) return input;
+        // Bind on a fresh edge only. Reconnecting or changing the mapping mid-hold
+        // must never trigger a second action.
+        var action = ControllerProtocol.IsPressed("C", current) ? current.Touchpad : settings.TouchpadC;
+        return action == TouchpadAction.None ? input : input with { Touchpad = action };
     }
 
     private ControllerInput RouteScreenshot(ControllerInput input, bool continuous)
@@ -165,7 +196,8 @@ internal sealed class ControllerInputPump : IAsyncDisposable
         return localScreenshot ? input with { NintendoButtons = input.NintendoButtons & ~((uint)button << 16) } : input;
     }
 
-    private bool Forward(ControllerInput decoded, long at, byte[]? common = null, bool continuous = true)
+    private bool Forward(ControllerInput decoded, long at, byte[]? common = null, bool continuous = true,
+        ButtonLayout layout = ButtonLayout.Labels, RearMacro? gl = null, RearMacro? gr = null)
     {
         if (current is not null && Stopwatch.GetElapsedTime(lastAt, at).TotalSeconds > 1) Clear();
         if (!physical.IsOpen) return false;
@@ -179,9 +211,12 @@ internal sealed class ControllerInputPump : IAsyncDisposable
                 if (selected != RearButtonTarget.None)
                     FinishCapture(physical.Receiving ? selected : RearButtonTarget.None);
             }
-            if (capture is null && RearButtonCapture.Released(decoded)) suppressUntilRelease = false;
+            macroCapture?.Observe(decoded, at);
+            if (capture is null && macroCapture is null && RearButtonCapture.Released(decoded)) suppressUntilRelease = false;
         }
         if (!suppressUntilRelease) {
+            if (joy is null) decoded = macros.Apply(decoded, layout, gl, gr, at);
+            decoded = RouteTouchpad(decoded, continuous);
             decoded = RouteScreenshot(decoded, continuous);
             try { output.UpdateInput(decoded, sampled ? motion!.Output : null, at); }
             catch (Exception error) { physical.End("游戏输入输出异常", error: error); throw; }
@@ -248,6 +283,8 @@ internal sealed class ControllerInputPump : IAsyncDisposable
     private void Clear()
     {
         FinishCapture(RearButtonTarget.None);
+        if (macroCapture is not null) CloseMacroCapture(macroCapture, false);
+        macros.Reset();
         current = recentPress = null;
         joy?.Reset();
         publish(null, powerInfo is null, physical.Source == InputReportSource.Common);

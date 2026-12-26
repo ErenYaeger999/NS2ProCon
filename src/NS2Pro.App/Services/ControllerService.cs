@@ -55,6 +55,15 @@ public sealed partial class ControllerService(AppSettings settings, EnhancementS
         capture?.Dispose();
         return null;
     }
+    internal MacroCapture? BeginMacroCapture()
+    {
+        var pump = inputPump;
+        if (pump is null || systemSuspended || info.Phase != ConnectionPhase.Connected) return null;
+        var capture = pump.BeginMacroCapture();
+        if (pump == inputPump && !systemSuspended && info.Phase == ConnectionPhase.Connected) return capture;
+        capture?.Dispose();
+        return null;
+    }
     public string? AudioWarning => audioGuardUnavailable ?
         "音频自动保持暂不可用，请在 Windows 声音设置确认扬声器和麦克风。" : audioGuard?.Warning;
     internal Func<Task<bool>>? GetAudioRefresh()

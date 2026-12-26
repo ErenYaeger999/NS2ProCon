@@ -7,3 +7,6 @@
 *.dll binary
 *.ico binary
 *.rtf binary
+third_party/viiper-ns2pro/*.go text eol=lf
+# Unified diffs must preserve the leading space on blank context lines and before tabs.
+third_party/viiper-ns2pro/*.patch text eol=lf -whitespace

@@ -13,6 +13,7 @@ public sealed class EnhancementService(Func<int, CancellationToken, Task> valida
     private readonly CancellationTokenSource lifetime = new();
     private CancellationTokenSource? operation;
     private OwnedBackendProcess? backend;
+    private bool motionBackend;
     private volatile EnhancementStatus status = new(EnhancementPhase.Unchecked, "先检测已有组件，缺少时再提示安装。");
     public EnhancementStatus Status => status;
     private static string Root => Path.Combine(AppSettings.DataDirectory, "Enhancement");
@@ -62,7 +63,11 @@ public sealed class EnhancementService(Func<int, CancellationToken, Task> valida
                     driverDetail = error.Message; AppLog.Write("warn", "USBIP 驱动检查未通过：" + error.Message);
                 }
             }
-            bool filesReady = await EnhancementComponents.IsBackendReadyAsync(Path.GetDirectoryName(BackendPath)!, token);
+            bool useMotion = mode == GameOutputMode.Switch2Pro;
+            if (useMotion && !await EnhancementComponents.HashMatchesAsync(EnhancementComponents.MotionBackendPath,
+                EnhancementComponents.MotionBackendHash, token))
+                throw new IOException("随应用提供的 Nintendo 体感组件缺失或校验失败，请重新安装完整的连接器。");
+            bool filesReady = useMotion || await EnhancementComponents.IsBackendReadyAsync(Path.GetDirectoryName(BackendPath)!, token);
             var issue = EnhancementStatus.PrerequisiteIssue(version, driverReady, filesReady, driverDetail);
             if (issue is not null && (!install || issue.Phase != EnhancementPhase.NotInstalled)) {
                 status = issue; return false;
@@ -97,7 +102,7 @@ public sealed class EnhancementService(Func<int, CancellationToken, Task> valida
                 }
             }
             token.ThrowIfCancellationRequested();
-            await StartOwnedAsync(token);
+            await StartOwnedAsync(useMotion, token);
             return await CompletePreparationAsync(EnhancementComponents.ApiPort, install, verifyAgain, token, mode);
         } catch (OperationCanceledException) when (!token.IsCancellationRequested) {
             ResetOwned();
@@ -174,11 +179,17 @@ public sealed class EnhancementService(Func<int, CancellationToken, Task> valida
         } finally { gate.Release(); }
     }
 
-    private async Task StartOwnedAsync(CancellationToken token)
+    private async Task StartOwnedAsync(bool useMotion, CancellationToken token)
     {
-        if (backend is not null && !backend.Process.HasExited) { await ViiperGamepad.ProbeAsync(EnhancementComponents.ApiPort, token); return; }
+        if (backend is not null && motionBackend == useMotion && !backend.Process.HasExited) {
+            await ViiperGamepad.ProbeAsync(EnhancementComponents.ApiPort, token);
+            return;
+        }
         ResetOwned();
-        if (!await EnhancementComponents.HashMatchesAsync(BackendPath, EnhancementComponents.BackendExeHash, token)) throw new IOException("VIIPER 校验失败，请重新安装组件。");
+        string path = useMotion ? EnhancementComponents.MotionBackendPath : BackendPath;
+        string version = useMotion ? EnhancementComponents.MotionBackendVersion : EnhancementComponents.BackendVersion;
+        string sha = useMotion ? EnhancementComponents.MotionBackendHash : EnhancementComponents.BackendExeHash;
+        if (!await EnhancementComponents.HashMatchesAsync(path, sha, token)) throw new IOException("VIIPER 校验失败，请重新安装组件。");
         foreach (int port in new[] { EnhancementComponents.ApiPort, EnhancementComponents.UsbPort }) {
             var listener = new TcpListener(IPAddress.Loopback, port);
             try { listener.Start(); } catch (SocketException) { throw new IOException("VIIPER 专用端口被占用。请关闭占用该端口的软件后重试，或使用高级选项中的已有后端。"); }
@@ -188,13 +199,14 @@ public sealed class EnhancementService(Func<int, CancellationToken, Task> valida
         string privateDirectory = Path.Combine(Root, "Private");
         string password = BackendAccess.CreatePrivateKey(privateDirectory);
         string config = Path.Combine(Root, "server.json"); File.WriteAllText(config, "{}");
-        var start = new ProcessStartInfo(BackendPath) { UseShellExecute = false, CreateNoWindow = true,
+        var start = new ProcessStartInfo(path) { UseShellExecute = false, CreateNoWindow = true,
             WindowStyle = ProcessWindowStyle.Hidden, RedirectStandardOutput = true, RedirectStandardError = true, WorkingDirectory = Root };
         foreach (string key in start.Environment.Keys.Where(k => k.StartsWith("VIIPER_", StringComparison.OrdinalIgnoreCase)).ToArray()) start.Environment.Remove(key);
         foreach (string argument in new[] { "--config-only", "--config", config, "--log.file=", "--log.raw-file=", "server", "--key-file", Path.Combine(privateDirectory, "backend.key"),
             "--usb.addr=127.0.0.1:" + EnhancementComponents.UsbPort, "--api.addr=127.0.0.1:" + EnhancementComponents.ApiPort,
             "--api.require-local-host-auth=true", "--api.auto-attach-local-client=true", "--api.auto-attach-windows-native=true" }) start.ArgumentList.Add(argument);
         backend = new OwnedBackendProcess(start);
+        motionBackend = useMotion;
         BackendAccess.Register(backend.Process.Id, password);
         var clock = Stopwatch.StartNew();
         while (clock.Elapsed < TimeSpan.FromSeconds(25)) {
@@ -202,8 +214,9 @@ public sealed class EnhancementService(Func<int, CancellationToken, Task> valida
             if (backend.Process.HasExited) throw new IOException($"VIIPER 后端启动失败（{backend.Process.ExitCode}）。请重新检测驱动；安装过驱动后需重启电脑。");
             try {
                 string identity = await ViiperGamepad.ProbeAsync(EnhancementComponents.ApiPort, token);
-                if (!identity.Contains(EnhancementComponents.BackendVersion, StringComparison.Ordinal)) throw new IOException("VIIPER 后端版本不匹配");
+                if (!identity.Contains(version, StringComparison.Ordinal)) throw new IOException("VIIPER 后端版本不匹配");
                 BackendAccess.RequireListener(EnhancementComponents.UsbPort, backend.Process.Id);
+                AppLog.Write("info", useMotion ? $"Nintendo 体感后端 {version} 已启动 · 支持 0x05 / 0x09" : $"VIIPER {version} 已启动");
                 return;
             } catch (IOException) { await Task.Delay(200, token); }
         }

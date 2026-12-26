@@ -3,9 +3,14 @@ using System.Diagnostics;
 namespace NS2Pro.Core;
 
 public sealed record HapticStatus(bool Ready, bool Enabled, bool Testing, bool Faulted, string Message,
-    byte Low, byte High, long Feedback, long Writes, long Coalesced, double MaxWriteMilliseconds);
+    byte Low, byte High, long Feedback, long Writes, long Coalesced, double MaxWriteMilliseconds)
+{
+    public long NintendoWritten { get; init; }
+    public long NintendoDropped { get; init; }
+    public long NintendoCancelled { get; init; }
+}
 
-/// <summary>One writer, one latest state and an explicit stop barrier per physical connection.</summary>
+/// <summary>One writer and an explicit stop barrier per physical connection.</summary>
 public sealed class HapticSession : IAsyncDisposable
 {
     private readonly object gate = new();
@@ -14,6 +19,7 @@ public sealed class HapticSession : IAsyncDisposable
     private readonly Action<string>? warn;
     private readonly Task worker;
     private readonly StatefulOperationGate writeLane = new();
+    private readonly NintendoHapticStream? nintendo;
     // Read after DisposeAsync. A caller deadline may finish before the native GATT operation.
     public Task WhenSettled => writeLane.WhenSettled;
     public string? FailedStage => writeLane.FailedStage;
@@ -32,17 +38,22 @@ public sealed class HapticSession : IAsyncDisposable
     private const int IntervalMilliseconds = 15;
 
     public HapticSession(Func<byte[], CancellationToken, Task> write, bool enabled, double strength,
-        Action<string>? warn = null)
+        Action<string>? warn = null, bool nintendo = false)
     {
         this.write = write; this.enabled = enabled; this.strength = HapticProtocol.FiniteUnit(strength);
         this.warn = warn;
+        if (nintendo) this.nintendo = new();
         worker = Task.Run(RunAsync);
     }
 
     public HapticStatus Status { get { lock (gate) return new(!stopping && !faulted && inputAvailable,
         enabled, test.HasValue, faulted, faulted ? message : stopping ? "震动连接已释放" :
         !inputAvailable ? "等待手柄输入" : !enabled ? "震动已关闭" : test.HasValue ? "正在测试震动" : "游戏震动已就绪",
-        low, high, feedback, writes, coalesced, maxWriteMilliseconds); } }
+        low, high, feedback, writes, coalesced, maxWriteMilliseconds) {
+            NintendoWritten = nintendo?.Written ?? 0,
+            NintendoDropped = nintendo?.Dropped ?? 0,
+            NintendoCancelled = nintendo?.Cancelled ?? 0
+        }; } }
 
     public void SubmitXbox(byte lowMotor, byte highMotor)
     {
@@ -61,9 +72,24 @@ public sealed class HapticSession : IAsyncDisposable
     {
         lock (gate) {
             if (stopping || faulted || !enabled || strength == 0 || !inputAvailable || test.HasValue) return;
-            if (dirty) coalesced++;
-            rich = frame; richUntil = Stopwatch.GetTimestamp() + Stopwatch.Frequency / 12; // stream lease, ~83 ms
-            dirty = true;
+            long now = Stopwatch.GetTimestamp();
+            if (nintendo is null) {
+                if (dirty) coalesced++;
+                rich = frame;
+                dirty = true;
+            } else if (frame.IsSilent) {
+                // A stop must survive an immediately following active packet. Repeated
+                // zero updates while idle need no additional Bluetooth traffic.
+                if (richUntil != 0 || clickUntil != 0) stopPending = true;
+                nintendo.Clear();
+                rich = default;
+                richUntil = clickUntil = 0;
+            } else {
+                nintendo.Enqueue(frame, now);
+                rich = default;
+                clickUntil = 0;
+            }
+            if (nintendo is null || !frame.IsSilent) richUntil = now + Stopwatch.Frequency / 12;
         }
         Wake();
     }
@@ -119,6 +145,7 @@ public sealed class HapticSession : IAsyncDisposable
 
     private void ClearNoLock()
     {
+        nintendo?.Clear();
         desired = default; rich = default; richUntil = clickUntil = 0; test = null; stopPending = true; dirty = true;
     }
 
@@ -145,9 +172,23 @@ public sealed class HapticSession : IAsyncDisposable
         bool lastActive = false;
         long lastSent = 0;
         try {
+            using var clock = nintendo is null ? null : new NintendoHapticClock();
+            bool lastPacket = false;
             while (true) {
                 // Feedback may wake the loop, but cannot create parallel writes or defeat pacing.
-                if (lastSent != 0) {
+                if (clock is not null) {
+                    await clock.WaitAsync();
+                    if (lastPacket) {
+                        // A packet a fraction late must not cause an artificial stop
+                        // in the middle of a waveform. A real stop bypasses this grace.
+                        bool grace;
+                        lock (gate) {
+                            grace = !stopPending && nintendo!.Empty && Stopwatch.GetTimestamp() < richUntil;
+                            if (grace) signal.Wait(0);
+                        }
+                        if (grace) await signal.WaitAsync(4);
+                    }
+                } else if (lastSent != 0) {
                     double left = IntervalMilliseconds - Stopwatch.GetElapsedTime(lastSent).TotalMilliseconds;
                     if (left > 0) await Task.Delay((int)Math.Ceiling(left));
                 }
@@ -156,9 +197,11 @@ public sealed class HapticSession : IAsyncDisposable
                 bool forceStop, finish;
                 TimeSpan? silentWait = null;
                 long sampledAt;
+                lastPacket = false;
                 lock (gate) {
                     evaluations++;
                     sampledAt = Stopwatch.GetTimestamp();
+                    nintendo?.DiscardStale(sampledAt);
                     finish = stopping;
                     forceStop = stopPending || finish;
                     if (forceStop) { frame = default; stopPending = false; }
@@ -167,10 +210,15 @@ public sealed class HapticSession : IAsyncDisposable
                         if (elapsed >= HapticProtocol.TestDuration(pattern)) { test = null; desired = default; frame = default; }
                         else (frame, silentWait) = HapticProtocol.TestStep(pattern, elapsed);
                     } else if (enabled && inputAvailable && sampledAt < richUntil) {
+                        if (nintendo is { Empty: false }) {
+                            rich = nintendo.Take();
+                            lastPacket = true;
+                        }
                         frame = rich;
                         // Multi-sample HD reports are a short timeline. Replaying the last
                         // packet for the rest of the lease would turn one tap into a buzz.
-                        if (frame.Left.SampleCount > 1 || frame.Right.SampleCount > 1) rich = default;
+                        if (frame.Left.SampleCount > 1 || frame.Right.SampleCount > 1 || nintendo is { Empty: false })
+                            rich = default;
                         silentWait = Stopwatch.GetElapsedTime(sampledAt, richUntil);
                     }
                     else if (enabled && inputAvailable && desired.IsSilent && sampledAt < clickUntil)
@@ -184,7 +232,9 @@ public sealed class HapticSession : IAsyncDisposable
                     long started = Stopwatch.GetTimestamp();
                     await WriteAsync(HapticProtocol.EncodeBluetooth(frame, sequence++, gain), active ? "写入震动" : "停止震动", 1000);
                     lastSent = Stopwatch.GetTimestamp(); lastActive = active;
+                    clock?.Schedule(started, lastPacket ? Math.Max(frame.Left.SampleCount, frame.Right.SampleCount) : 0);
                     lock (gate) {
+                        if (lastPacket) nintendo!.Written++;
                         writes++; maxWriteMilliseconds = Math.Max(maxWriteMilliseconds, Stopwatch.GetElapsedTime(started).TotalMilliseconds);
                         message = test.HasValue ? "正在测试震动" : enabled ? "游戏震动已就绪" : "震动已关闭";
                     }

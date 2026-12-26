@@ -10,6 +10,10 @@ public sealed record ComponentPackage(string FileName, string Url, long Size, st
 public static class EnhancementComponents
 {
     public const string BackendVersion = "0.1.9-rc4.6.6", DriverVersion = "0.9.7.7";
+    // Reproducible build of the Nintendo-only variant, shipped with corresponding source.
+    public const string MotionBackendVersion = BackendVersion + "-ns2pro.motion1";
+    public const string MotionBackendHash = "942AE1920A5730304E3C886C3DC54D267E2F6F3661833F77720F40928DDED322";
+    public static string MotionBackendPath => Path.Combine(AppContext.BaseDirectory, "MotionBackend", "viiper.exe");
     public const int ApiPort = 32452, UsbPort = 32451;
     public const string BackendSource = "https://github.com/hbashton/VIIPER/releases/tag/v0.1.9-rc4.6.6";
     public const string DriverSource = "https://github.com/vadimgrn/usbip-win2/releases/tag/v.0.9.7.7";

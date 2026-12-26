@@ -2,6 +2,8 @@ using System.Buffers.Binary;
 
 namespace NS2Pro.Core;
 
+public readonly record struct DualSenseTouch(ushort X, ushort Y, byte TrackingId, bool Active, bool Clicked);
+
 /// <summary>Public VIIPER V5 wire format; implemented locally without linking backend libraries.</summary>
 public static class DualSenseWire
 {
@@ -39,8 +41,17 @@ public static class DualSenseWire
         return header[5];
     }
 
-    public static byte[] Input(XboxReport report, MotionState? motion = null) =>
-        RustCore.Output(RustCore.OutputKind.DualSense, 0, report, motion);
+    public static byte[] Input(XboxReport report, MotionState? motion = null, DualSenseTouch touch = default)
+    {
+        var payload = RustCore.Output(RustCore.OutputKind.DualSense, 0, report, motion);
+        if (touch.Clicked) payload[6] |= 0x02; // ButtonTouchpad = 0x00020000
+        BinaryPrimitives.WriteUInt16LittleEndian(payload.AsSpan(11), touch.X);
+        BinaryPrimitives.WriteUInt16LittleEndian(payload.AsSpan(13), touch.Y);
+        // V5 uses bit 7 for finger UP. A zero-filled slot is a live touch at (0, 0).
+        payload[15] = (byte)((touch.TrackingId & 0x7f) | (touch.Active ? 0 : 0x80));
+        payload[20] = 0x80;
+        return payload;
+    }
 
     private static uint Crc(ReadOnlySpan<byte> header, ReadOnlySpan<byte> payload)
     {

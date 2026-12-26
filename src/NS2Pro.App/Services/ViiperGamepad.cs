@@ -84,18 +84,20 @@ public sealed class ViiperGamepad : IGameOutput
     public void Update(XboxReport report, long receivedAt = 0) => UpdateFrame(report, null, receivedAt);
 
     public void UpdateInput(ControllerInput input, MotionState? sample, long receivedAt) =>
-        QueueFrame(input.Xbox, sample, receivedAt, nintendo ? input.NintendoButtons : 0);
+        QueueFrame(input.Xbox, sample, receivedAt, nintendo ? input.NintendoButtons : 0,
+            nintendo ? TouchpadAction.None : input.Touchpad);
 
     public void UpdateFrame(XboxReport report, MotionState? sample, long receivedAt) =>
         QueueFrame(report, sample, receivedAt, 0);
 
-    private void QueueFrame(XboxReport report, MotionState? sample, long receivedAt, uint nativeButtons)
+    private void QueueFrame(XboxReport report, MotionState? sample, long receivedAt, uint nativeButtons,
+        TouchpadAction touchpad = TouchpadAction.None)
     {
         if (failure is not null) throw new IOException("VIIPER 后端已断开，请断开后重试或切回 Xbox 兼容模式", failure);
         lock (gate) {
             if (disposed != 0) return;
             long now = Stopwatch.GetTimestamp();
-            bool changed = inputs.Update(report, receivedAt, now, nativeButtons);
+            bool changed = inputs.Update(report, receivedAt, now, nativeButtons, touchpad);
             if (sample is not null) changed |= inputs.UpdateMotion(sample, now);
             if (changed) WakeWriter();
         }
@@ -135,7 +137,7 @@ public sealed class ViiperGamepad : IGameOutput
                     wake.Wait(0);
                     frame = inputs.Take(Stopwatch.GetTimestamp());
                     var packet = nintendo ? SwitchProWire.Input(frame.NativeButtons, frame.Report, frame.Motion) :
-                        DualSenseWire.Encode(1, sequence++, DualSenseWire.Input(frame.Report, frame.Motion));
+                        DualSenseWire.Encode(1, sequence++, DualSenseWire.Input(frame.Report, frame.Motion, frame.Touch));
                     writing = channel.WriteAsync(packet, timeout.Token);
                 }
                 await writing;
@@ -273,19 +275,26 @@ internal sealed class ViiperInputBuffer
 {
     internal const int Capacity = 16;
     internal const int MaxAgeMilliseconds = 125;
-    internal readonly record struct Frame(XboxReport Report, MotionState? Motion, long ReceivedAt, long Generation, uint NativeButtons = 0);
-    private readonly Queue<(Frame State, long QueuedAt)> pending = new(Capacity);
+    internal readonly record struct Frame(XboxReport Report, MotionState? Motion, long ReceivedAt, long Generation,
+        uint NativeButtons = 0, DualSenseTouch Touch = default);
+    private readonly Queue<(Frame State, long QueuedAt, TouchpadAction Action)> pending = new(Capacity);
+    private readonly DualSenseTouchpad pad = new();
+    private TouchpadAction latestAction;
+    private TouchpadAction HeldAction => latestAction == TouchpadAction.Click ? latestAction : TouchpadAction.None;
     private Frame latest;
     private bool resetPending;
     private MotionState? motion;
     internal bool HasPending => resetPending || pending.Count != 0;
     internal long Discarded { get; private set; }
-    internal bool Update(XboxReport report, long receivedAt, long now, uint nativeButtons = 0)
+    internal bool Update(XboxReport report, long receivedAt, long now, uint nativeButtons = 0,
+        TouchpadAction touchpad = TouchpadAction.None)
     {
         var previous = latest.Report;
         bool sameNative = latest.NativeButtons == nativeButtons;
         latest = new(report, null, receivedAt, latest.Generation + 1, nativeButtons);
-        if (sameNative && previous.Buttons == report.Buttons && previous.LeftTrigger == report.LeftTrigger &&
+        bool sameAction = latestAction == touchpad;
+        latestAction = touchpad;
+        if (sameNative && sameAction && previous.Buttons == report.Buttons && previous.LeftTrigger == report.LeftTrigger &&
             previous.RightTrigger == report.RightTrigger) {
             // A queued edge already carries the newest axes. Do not accelerate
             // playback of buffered taps with a stream of analog updates.
@@ -293,7 +302,8 @@ internal sealed class ViiperInputBuffer
                 previous.RightX != report.RightX || previous.RightY != report.RightY);
         }
         if (pending.Count == Capacity) { pending.Dequeue(); Discarded++; }
-        pending.Enqueue((latest, now));
+        // A click follows the physical button. A swipe is only queued on its leading edge.
+        pending.Enqueue((latest, now, sameAction ? HeldAction : touchpad));
         return true;
     }
 
@@ -311,6 +321,8 @@ internal sealed class ViiperInputBuffer
     internal void Reset()
     {
         pending.Clear(); motion = null;
+        latestAction = TouchpadAction.None;
+        pad.Reset();
         latest = new(default, null, 0, latest.Generation + 1);
         resetPending = true;
     }
@@ -321,7 +333,9 @@ internal sealed class ViiperInputBuffer
         while (pending.TryPeek(out var first) &&
             Stopwatch.GetElapsedTime(first.QueuedAt, now).TotalMilliseconds > MaxAgeMilliseconds)
             { pending.Dequeue(); Discarded++; }
-        var frame = pending.TryDequeue(out var next) ? next.State : latest;
+        bool queued = pending.TryDequeue(out var next);
+        var frame = queued ? next.State : latest;
+        var touch = pad.Sample(queued ? next.Action : HeldAction, now);
         var report = latest.Report;
         report.Buttons = frame.Report.Buttons;
         report.LeftTrigger = frame.Report.LeftTrigger;
@@ -329,6 +343,65 @@ internal sealed class ViiperInputBuffer
         var sample = motion;
         if (sample is not null && !MotionProtocol.IsFresh(sample, now))
             sample = sample with { Gyroscope = default };
-        return frame with { Report = report, Motion = sample };
+        return frame with { Report = report, Motion = sample, Touch = touch };
+    }
+}
+
+/// <summary>Sample a single finger on the writer clock, independently of Bluetooth report rate.</summary>
+internal sealed class DualSenseTouchpad
+{
+    private const int SwipeMilliseconds = 144;
+    private const int CenterX = 960, CenterY = 540; // 1920 x 1080, origin at top left
+    private DualSenseTouch finger;
+    private TouchpadAction swipe, deferred;
+    private long started;
+
+    internal void Reset()
+    {
+        finger = default;
+        swipe = deferred = TouchpadAction.None;
+    }
+
+    internal DualSenseTouch Sample(TouchpadAction action, long now)
+    {
+        if (action == TouchpadAction.None && deferred != TouchpadAction.None &&
+            Stopwatch.GetElapsedTime(started, now).TotalMilliseconds <= ViiperInputBuffer.MaxAgeMilliseconds)
+            action = deferred;
+        deferred = TouchpadAction.None;
+        if (action == TouchpadAction.Click && finger.Clicked) return finger;
+        if (action != TouchpadAction.None) {
+            if (finger.Active) {
+                // Separate consecutive gestures even for games that ignore tracking IDs.
+                deferred = action;
+                started = now;
+                return Lift();
+            }
+            byte id = (byte)((finger.TrackingId + 1) & 0x7f);
+            finger = new(CenterX, CenterY, id, true, action == TouchpadAction.Click);
+            if (finger.Clicked) return finger;
+            swipe = action;
+            started = now;
+        }
+        if (swipe == TouchpadAction.None) return finger.Active ? Lift() : finger;
+        double elapsed = Stopwatch.GetElapsedTime(started, now).TotalMilliseconds;
+        if (elapsed > SwipeMilliseconds + 40) return Lift(); // writer stalled past the end
+        double t = Math.Clamp(elapsed / SwipeMilliseconds, 0, 1);
+        double offset = 0.7 * (2 * t * t * (3 - 2 * t) - 1); // smooth 15% to 85% of the pad
+        var (dx, dy) = swipe switch {
+            TouchpadAction.SwipeLeft => (-1, 0), TouchpadAction.SwipeRight => (1, 0),
+            TouchpadAction.SwipeUp => (0, -1), TouchpadAction.SwipeDown => (0, 1),
+            _ => (0, 0)
+        };
+        if (t == 1) swipe = TouchpadAction.None; // send the endpoint once, then lift
+        return finger = finger with {
+            X = (ushort)Math.Round(CenterX * (1 + dx * offset)),
+            Y = (ushort)Math.Round(CenterY * (1 + dy * offset))
+        };
+    }
+
+    private DualSenseTouch Lift()
+    {
+        swipe = TouchpadAction.None;
+        return finger = finger with { Active = false, Clicked = false };
     }
 }

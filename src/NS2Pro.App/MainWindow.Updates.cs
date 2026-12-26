@@ -14,11 +14,14 @@ public sealed partial class MainWindow
     private Task<UpdateCheckResult>? updateCheck;
     private readonly UpdateService updateService = new();
     private readonly CancellationTokenSource updateCancellation = new();
-    private UpdateCheckResult? availableUpdate;
+    private UpdateCheckResult? announcedUpdate;
+    private UpdateCheckResult? InstallableUpdate => announcedUpdate is { InvalidAsset: false } ? announcedUpdate : null;
     private CancellationTokenSource? download;
     private bool installingUpdate;
     private readonly ProgressBar updateProgress = new() { Maximum = 100, Visibility = Visibility.Collapsed };
     private readonly Button installUpdate = new() { Content = "更新并重启应用" };
+    private readonly HyperlinkButton showNewNotes = new() { Content = "查看更新内容", Padding = new(0, 5, 0, 5) };
+    private Button? showHistory;
     private Button? cardUpdate;
     private static string UpdateCache => Path.Combine(AppSettings.DataDirectory, "Updates");
     private string updateMessage = "启动后自动检查正式版更新。";
@@ -27,9 +30,10 @@ public sealed partial class MainWindow
     {
         installUpdate.Style = (Style)Application.Current.Resources["AccentButtonStyle"];
         installUpdate.Click += async (_, _) => await UpdateClickedAsync();
+        showNewNotes.Click += async (_, _) => await ShowUpdateNotesAsync();
         updateNotice = new InfoBar { IsOpen = false, IsClosable = true, Severity = InfoBarSeverity.Informational,
             Visibility = Visibility.Collapsed,
-            ActionButton = installUpdate, Content = updateProgress };
+            ActionButton = installUpdate, Content = new StackPanel { Children = { showNewNotes, updateProgress } } };
         updateNotice.Closed += (_, _) => { updateNotice.Visibility = Visibility.Collapsed; SetUpdateBadge(false); };
         return updateNotice;
     }
@@ -49,13 +53,16 @@ public sealed partial class MainWindow
     {
         updateButton = new Button { Content = "检查更新" };
         updateButton.Click += async (_, _) => await CheckUpdatesAsync();
-        updateButton.IsEnabled = updateCheck is not { IsCompleted: false };
-        cardUpdate = new Button { Content = "更新并重启应用", Visibility = availableUpdate is null ? Visibility.Collapsed : Visibility.Visible };
+        updateButton.IsEnabled = updateCheck is not { IsCompleted: false } && download is null;
+        showHistory = new Button { Content = "更新日志", IsEnabled = download is null };
+        showHistory.Click += async (_, _) => await ShowUpdateNotesAsync();
+        cardUpdate = new Button { Content = installUpdate.Content, IsEnabled = installUpdate.IsEnabled,
+            Visibility = InstallableUpdate is null ? Visibility.Collapsed : Visibility.Visible };
         cardUpdate.Click += async (_, _) => await UpdateClickedAsync();
         updateResult = Text(updateMessage, 12, false, AppPalette.Muted);
         return Card(new StackPanel { Spacing = 12, Children = {
             Text("版本更新", 17, true), Text($"当前版本 v{AppVersion}", 13),
-            new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Children = { cardUpdate, updateButton, ReleaseLink() } },
+            new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Children = { cardUpdate, updateButton, showHistory } },
             updateResult
         } }, 24);
     }
@@ -92,15 +99,15 @@ public sealed partial class MainWindow
     private void ShowUpdateResult(UpdateCheckResult result)
     {
         bool newer = result.State == UpdateCheckState.Available;
-        availableUpdate = newer && !result.InvalidAsset ? result : null;
+        announcedUpdate = newer ? result : null;
         updateMessage = result.State switch {
-            UpdateCheckState.Available when result.InvalidAsset => "此版本暂缺可验证的 Windows 安装包，请查看发布说明。",
+            UpdateCheckState.Available when result.InvalidAsset => "此版本暂缺可验证的 Windows 安装包，可在更新日志中查看 GitHub 发布页。",
             UpdateCheckState.Available => $"可更新至 v{result.LatestVersion}，保留当前设置和驱动。",
             UpdateCheckState.Current => $"无需更新 · GitHub 最新正式版 v{result.LatestVersion}",
-            _ => "暂时无法检查更新，请稍后重试或查看发布说明。"
+            _ => "暂时无法检查更新，请稍后重试。仍可查看本地更新日志。"
         };
         if (updateResult is not null) updateResult.Text = updateMessage;
-        if (cardUpdate is not null) cardUpdate.Visibility = availableUpdate is null ? Visibility.Collapsed : Visibility.Visible;
+        if (cardUpdate is not null) cardUpdate.Visibility = InstallableUpdate is null ? Visibility.Collapsed : Visibility.Visible;
         if (updateNotice is null) return;
         SetUpdateBadge(newer);
         if (!newer) {
@@ -108,9 +115,9 @@ public sealed partial class MainWindow
             return;
         }
         updateNotice.Title = $"发现新版本 v{result.LatestVersion}";
-        updateNotice.ActionButton = availableUpdate is null ? ReleaseLink() : installUpdate;
+        updateNotice.ActionButton = InstallableUpdate is null ? ReleaseLink() : installUpdate;
         updateNotice.Severity = InfoBarSeverity.Informational;
-        updateNotice.Message = availableUpdate is null ? updateMessage :
+        updateNotice.Message = InstallableUpdate is null ? updateMessage :
             "从 GitHub 下载并校验，保留设置和驱动。";
         updateNotice.Visibility = Visibility.Visible;
         updateNotice.IsOpen = true;
@@ -129,7 +136,7 @@ public sealed partial class MainWindow
 
     private async Task UpdateClickedAsync()
     {
-        if (exiting || installingUpdate || AppSettings.IsPreview || availableUpdate is not { } release || updateNotice is null) return;
+        if (exiting || installingUpdate || AppSettings.IsPreview || InstallableUpdate is not { } release || updateNotice is null) return;
         if (download is not null) { download.Cancel(); return; }
         if (ComponentsBusy) { await ShowInfoAsync("请稍后更新", "等待驱动或组件准备完成后再试。"); return; }
         using var operation = CancellationTokenSource.CreateLinkedTokenSource(updateCancellation.Token);
@@ -140,6 +147,8 @@ public sealed partial class MainWindow
         installUpdate.Content = "取消下载";
         if (cardUpdate is not null) cardUpdate.Content = installUpdate.Content;
         if (updateButton is not null) updateButton.IsEnabled = false;
+        showNewNotes.Visibility = Visibility.Collapsed;
+        if (showHistory is not null) showHistory.IsEnabled = false;
         updateProgress.Visibility = Visibility.Visible; updateProgress.IsIndeterminate = true;
         updateNotice.Message = "正在获取安装包…";
         pageScroll.ChangeView(null, 0, null, true);
@@ -189,6 +198,8 @@ public sealed partial class MainWindow
                 installUpdate.Content = "更新并重启应用";
                 if (cardUpdate is not null) cardUpdate.Content = installUpdate.Content;
                 if (updateButton is not null) updateButton.IsEnabled = true;
+                showNewNotes.Visibility = Visibility.Visible;
+                if (showHistory is not null) showHistory.IsEnabled = true;
                 updateNotice.Severity = failure is null ? InfoBarSeverity.Informational : InfoBarSeverity.Warning;
                 updateMessage = failure ?? "更新已取消，可稍后再试。";
                 updateNotice.Message = updateMessage;

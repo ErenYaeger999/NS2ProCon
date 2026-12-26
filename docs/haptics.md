@@ -6,7 +6,7 @@ Xbox 360 使用 XInput 震动。Nintendo Switch 2 Pro 和 PlayStation DualSense 
 
 识别二代 Pro 的游戏或模拟器可以通过虚拟手柄发送 HD 震动。连接器读取 [VIIPER ns2pro 的左右震动块](https://github.com/hbashton/VIIPER/blob/v0.1.9-rc4.6.6/docs/devices/ns2pro.md)，每侧分别支持 1 至 3 个双频样本，保留包内顺序，逐个应用强度设置和振幅限制。例如 [RenHDrum 的 HD Rumble 2](https://ryuhdr.threedola.workers.dev/pro2-controller) 每 15 毫秒发一包，左右各含 3 个 5 毫秒样本。
 
-多样本包只播放一次。单样本反馈约 83 毫秒后超时，玩家灯更新不会延长震动。蓝牙写入跟不上时优先使用最新的包，实际手感也会受适配器和游戏影响。
+多样本包只播放一次。Nintendo 模式按包的采样数安排下一次发送，写入耗时计入周期。队列最多保留 3 包，超过 35 毫秒的包会丢弃，防止游戏动作结束后仍在补震。收到停止指令就清空队列并优先归零。单样本反馈约 83 毫秒后超时，玩家灯更新不会延长震动。断开后，诊断日志分别统计写入、超限或过期、停止时取消的非静音包。
 
 在「手柄测试 → 震动」中可以确认实体手柄是否能震动。游戏实际发送非零反馈时，界面会显示「正在接收 Nintendo HD 震动」。
 
@@ -40,7 +40,7 @@ DualSense 模式中的普通震动以 0x81 原始 USB 输出指令为准，检�
 
 ### 许可与来源
 
-本项目新增代码自行实现，保持 MIT；协议布局交叉核对于 [Nintendo BLE 研究](https://github.com/ndeadly/switch2_controller_research/blob/master/bluetooth_interface.md)、[BlueRetro](https://github.com/darthcloud/BlueRetro/blob/master/main/bluetooth/hidp/sw2.h)、[SDL](https://github.com/libsdl-org/SDL/blob/main/src/joystick/hidapi/SDL_hidapi_switch2.c) 和 [VIIPER V5 文档](https://github.com/hbashton/VIIPER/blob/main/docs/devices/dualsense.md)。没有将 GPL 项目的转换器、生成客户端或二进制复制进本仓库。外部 VIIPER 保留上游 GPL 授权；当前发行流程不分发它，将来若捆绑需另行核对分发义务与兼容性，不能把分进程视为自动免除许可义务。
+连接器的震动转换使用 MIT 许可。协议布局参考 [Nintendo BLE 研究](https://github.com/ndeadly/switch2_controller_research/blob/master/bluetooth_interface.md)、[BlueRetro](https://github.com/darthcloud/BlueRetro/blob/master/main/bluetooth/hidp/sw2.h)、[SDL](https://github.com/libsdl-org/SDL/blob/main/src/joystick/hidapi/SDL_hidapi_switch2.c) 和 [VIIPER V5 文档](https://github.com/hbashton/VIIPER/blob/main/docs/devices/dualsense.md)。Nintendo 输出使用[独立的 GPL 体感后端](../third_party/viiper-ns2pro)，随应用附带对应源码。
 
 DualSense 普通／改进型震动的启用标记及取消启用的停止方式另核对于 [SDL PS5 后端](https://github.com/libsdl-org/SDL/blob/main/src/joystick/hidapi/SDL_hidapi_ps5.c)；本应用只解析公开协议字段，没有移植上游实现。
 

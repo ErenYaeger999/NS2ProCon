@@ -9,6 +9,7 @@ Push-Location $ns2Root
 try {
     & (Join-Path $PSScriptRoot 'sync-rust-core.ps1') -Check
     & (Join-Path $PSScriptRoot 'build-rust-core.ps1') -Test
+    & (Join-Path $PSScriptRoot 'build-motion-backend.ps1') -OutputDirectory (Join-Path $ns2Root '.tools/MotionBackend')
     & $ns2Dotnet restore NS2Pro.sln -r win-x64 --locked-mode
     if ($LASTEXITCODE -ne 0) { throw 'Locked dependency restore failed' }
     & $ns2Dotnet run --project tests\NS2Pro.Core.Tests -c Release -r win-x64 --no-restore
@@ -28,6 +29,11 @@ try {
             throw 'Published project license differs from the repository LICENSE'
         }
         # Publishing into an old directory does not remove dependencies from the old package graph.
+        foreach ($ns2File in @('viiper.exe', 'source.zip', 'LICENSE.txt', 'README.md')) {
+            if (!(Test-Path -LiteralPath (Join-Path $OutputDirectory "MotionBackend/$ns2File") -PathType Leaf)) {
+                throw "Missing Nintendo backend file: $ns2File"
+            }
+        }
         foreach ($ns2Unused in @('onnxruntime.dll', 'DirectML.dll', 'Microsoft.Windows.AI.MachineLearning.dll', 'Microsoft.Windows.Search.dll', 'Microsoft.Windows.Widgets.dll', 'DWriteCore.dll')) {
             if (Test-Path -LiteralPath (Join-Path $OutputDirectory $ns2Unused)) {
                 throw "Unused SDK component remains in publish output: $ns2Unused. Publish into a fresh directory."

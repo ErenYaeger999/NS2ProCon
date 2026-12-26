@@ -126,7 +126,7 @@ public sealed partial class ControllerService
             var vibration = characteristics.FirstOrDefault(x => x.Uuid == vibrationUuid);
             var leftVibration = left?.FirstOrDefault(x => x.Uuid == JoyLeftRumble);
             var motionInput = characteristics.FirstOrDefault(x => x.Uuid == MotionProtocol.InputUuid);
-            var rumble = OpenFeedback(output, vibration, leftVibration);
+            var rumble = OpenFeedback(output, vibration, leftVibration, session.Mode == GameOutputMode.Switch2Pro);
             void NativeFeedback(HapticFrame frame) {
                 if (!physical.IsOpen) return;
                 if (!frame.IsSilent) Interlocked.Exchange(ref owner.nativeHapticAt, Stopwatch.GetTimestamp());
@@ -161,13 +161,16 @@ public sealed partial class ControllerService
                     var statistics = rumble.Status;
                     AppLog.Write("info", $"本次震动：XInput 反馈 {statistics.Feedback} 次 · 写入 {statistics.Writes} 次 · 合并 {statistics.Coalesced} 次 · 最慢写入 {statistics.MaxWriteMilliseconds:F1} ms");
                     if (output is ViiperGamepad nativeOutput) AppLog.Write("info", nativeOutput.FeedbackSummary);
+                    if (session.Mode == GameOutputMode.Switch2Pro)
+                        AppLog.Write("info", $"Nintendo HD 非静音包 · 已写入 {statistics.NintendoWritten} · 过期或超限 {statistics.NintendoDropped} · 停止时取消 {statistics.NintendoCancelled}");
                 }
                 owner.haptics = null; owner.hapticMessage = "连接手柄后可测试震动";
                 Interlocked.Exchange(ref owner.nativeHapticAt, 0);
             }
         }
 
-        private HapticSession? OpenFeedback(IGameOutput output, GattCharacteristic? vibration, GattCharacteristic? leftVibration)
+        private HapticSession? OpenFeedback(IGameOutput output, GattCharacteristic? vibration,
+            GattCharacteristic? leftVibration, bool nintendo)
         {
             static bool Writable(GattCharacteristic? c) => c?.CharacteristicProperties.HasFlag(GattCharacteristicProperties.WriteWithoutResponse) == true;
             if (!output.FeedbackAvailable || (!Writable(vibration) && !Writable(leftVibration))) {
@@ -189,7 +192,7 @@ public sealed partial class ControllerService
                         JoyConSession.Rumble(packet, left: true), cancellationToken) : Task.CompletedTask;
                     await Task.WhenAll(primary, secondary);
                 }
-            }, settings.RumbleEnabled, settings.RumbleStrength, text => AppLog.Write("warn", text));
+            }, settings.RumbleEnabled, settings.RumbleStrength, text => AppLog.Write("warn", text), nintendo);
 
             static async Task WriteAsync(GattCharacteristic channel, byte[] bytes, CancellationToken cancellationToken)
             {

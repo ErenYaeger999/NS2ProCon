@@ -1,6 +1,6 @@
 # PlayStation 与 Nintendo 输出组件
 
-Xbox 360 使用 ViGEmBus。选择 PlayStation DualSense 或 Nintendo Switch 2 Pro 时，连接器使用同一套 VIIPER 和 USBIP 组件。两种输出都可以传递[六轴体感](motion.md)，验证方式和震动来源不同。
+Xbox 360 使用 ViGEmBus。PlayStation DualSense 和 Nintendo Switch 2 Pro 共用 USBIP 驱动，分别使用原版 VIIPER 和随应用提供的 Nintendo 体感增强版。两种输出都可以传递[六轴体感](motion.md)。
 
 ## 使用流程
 
@@ -11,7 +11,7 @@ Xbox 360 使用 ViGEmBus。选择 PlayStation DualSense 或 Nintendo Switch 2 Pr
 
 ### Nintendo Switch 2 Pro
 
-检查新出现的 USBIP 虚拟手柄（`057E:2069`）和同一设备容器的 [WinUSB 控制接口](https://github.com/hbashton/VIIPER/blob/v0.1.9-rc4.6.6/device/ns2pro/descriptor.go)，无需音频端点或 Xbox 驱动。失败时保留所选类型，并提示重新检测。仅识别初代 Pro 的应用不一定支持此设备。六轴需要应用请求 `0x05` 并开启 IMU。HD 震动需要应用向二代手柄发送支持的反馈。
+检查新出现的 USBIP 虚拟手柄（`057E:2069`）和同一设备容器的 [WinUSB 控制接口](https://github.com/hbashton/VIIPER/blob/v0.1.9-rc4.6.6/device/ns2pro/descriptor.go)，无需音频端点或 Xbox 驱动。失败时保留所选类型，并提示重新检测。仅识别初代 Pro 的应用不一定支持此设备。自动管理时，Nintendo 后端可按游戏要求提供 `0x05` 或 `0x09` 六轴报告。HD 震动需要应用向二代手柄发送支持的反馈。
 
 ### PlayStation DualSense
 
@@ -28,7 +28,7 @@ Xbox 360 使用 ViGEmBus。选择 PlayStation DualSense 或 Nintendo Switch 2 Pr
 | [VIIPER](https://github.com/hbashton/VIIPER/releases/tag/v0.1.9-rc4.6.6) | 0.1.9-rc4.6.6 | 3,957,811 | `c68d89319a12d4adc408ee8c779917b943c2ae2fac247f9933330e25b04c5842` |
 | [USBIP x64 官方安装器](https://github.com/vadimgrn/usbip-win2/releases/tag/v.0.9.7.7) | 0.9.7.7 | 33,226,344 | `51620fa5f9f8be5932bc9d786deee557ce06d5407a99cab490dcfac71f185fea` |
 
-合计约 **37.2 MB / 35.5 MiB 下载**；VIIPER 解压约 9.6 MB。驱动安装后的实际磁盘占用待测，不将下载体积当作安装占用。默认安装包不增加这些附件。
+Nintendo 模式仅需另装 USBIP 驱动。PlayStation 模式在缺少两项组件时合计下载约 37.2 MB。
 
 此版 VIIPER 的启动检查[明确要求 USBIP CLI 恰为 0.9.7.7](https://github.com/hbashton/VIIPER/blob/v0.1.9-rc4.6.6/internal/cmd/usbip_prerequisite_windows.go)，不能用较新的 0.9.8.1 替换。检测到其他版本或无法识别的既有驱动时提示冲突，不自动卸载或降级共享驱动。驱动不在后端要求的默认路径、CLI 或实时 ABI 检查失败时也不会显示就绪。
 
@@ -50,7 +50,7 @@ Xbox 360 使用 ViGEmBus。选择 PlayStation DualSense 或 Nintendo Switch 2 Pr
 
 ## 来源与验证边界
 
-VIIPER 为 GPL-3.0-or-later，下载部署保留包中全部许可证、构建信息和来源入口；USBIP 使用其上游各组件许可证。本仓库未加入第三方二进制，应用通过独立 IPC 实现连接。未来若镜像或捆绑分发二进制，应另行履行对应源码、许可和通知要求，不能仅以分进程为依据推断许可豁免。
+VIIPER 采用 GPL-3.0-or-later。Nintendo 后端位于 `MotionBackend`，包含程序、许可、改动说明及带依赖的对应源码。PlayStation 后端下载部署时保留上游包中的许可证与构建信息。
 
 自动检查覆盖设置迁移、固定版本、缓存、下载取消／截断／超长／哈希损坏、压缩包路径与许可证完整性，并保留已有 V5 协议及通用震动检查。实际 WinUI 页面另行检查状态和操作约束。驱动安装、重启后的真实虚拟音频通道及游戏触觉链路必须实机验证后再记为通过；进程启动或模拟服务器通过都不能替代该验证。
 

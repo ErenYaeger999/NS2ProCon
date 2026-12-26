@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 namespace NS2Pro.Core;
 
 public enum ButtonLayout { Labels, Positions }
+public enum TouchpadAction { None, Click, SwipeUp, SwipeDown, SwipeLeft, SwipeRight }
 public enum AdvertisementKind { Discovery, Reconnect, WakeConsole, Unknown }
 [StructLayout(LayoutKind.Sequential)]
 public readonly record struct Stick(double X, double Y);
@@ -23,6 +24,7 @@ public sealed record ControllerInput(XboxReport Xbox, Stick Left, Stick Right, S
 {
     // Native 0x09 bit order after rear assignments, before Xbox/PS face layout.
     public uint NintendoButtons { get; init; }
+    public TouchpadAction Touchpad { get; init; }
 }
 
 /// <summary>Pure protocol code. No radio, pairing or flash write operations.</summary>
